@@ -66,7 +66,7 @@ IMAGE       ?= pharndt/ai-connector-server
 IMAGE_TAG   ?= dev
 PLATFORMS   ?= linux/arm64,linux/amd64
 CHART       := deploy/helm/ai-connector
-DISTROLESS  := gcr.io/distroless/static-debian12:nonroot
+DISTROLESS  := gcr.io/distroless/static-debian13:nonroot
 BASE_IMAGES := node:24-alpine golang:1.27-alpine $(DISTROLESS)
 
 # the server's image (Dockerfile) for the Raspberry Pi: linux/arm64, into the local Docker as $(IMAGE):$(IMAGE_TAG).

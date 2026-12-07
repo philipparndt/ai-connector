@@ -14,7 +14,7 @@
 # ---- web app (web/ → internal/webui/dist) ----
 FROM --platform=$BUILDPLATFORM node:24-alpine AS web
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-RUN corepack enable && corepack prepare pnpm@11.4.0 --activate
+RUN corepack enable && corepack prepare pnpm@11.29.0 --activate
 WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
@@ -26,7 +26,7 @@ RUN mkdir -p ../internal/webui/dist && pnpm build
 # ---- the console (console/ → internal/consoleui/dist) ----
 FROM --platform=$BUILDPLATFORM node:24-alpine AS console
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-RUN corepack enable && corepack prepare pnpm@11.4.0 --activate
+RUN corepack enable && corepack prepare pnpm@11.29.0 --activate
 WORKDIR /src/console
 COPY console/package.json console/pnpm-lock.yaml ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
@@ -75,7 +75,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # distroless static: CA certificates, tzdata, /etc/passwd with nonroot (65532), no shell.
 # There is no curl/wget for a Docker HEALTHCHECK; Kubernetes probes GET /healthz (no auth) instead
 # (deploy/helm/ai-connector). The server writes only /data and /tmp, so the root filesystem can be read-only.
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=hub /out/ai-connector-server /usr/local/bin/ai-connector-server
 # the worker programs, readable by anyone (root-owned, 0755), served by the server at /tools/mlxlab/<platform>
 COPY --from=workers /out/tools/ /tools/
