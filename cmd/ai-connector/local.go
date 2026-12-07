@@ -308,6 +308,10 @@ func localCommand(args []string) error {
 			return err
 		}
 		fmt.Println(svc.describe())
+		if msg := linkIntoPath(); msg != "" { // path.go
+			fmt.Println(msg)
+		}
+		fmt.Println("its console: ai-connector ui (signed in, whatever port it got)")
 		return nil
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
