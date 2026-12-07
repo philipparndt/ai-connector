@@ -11,6 +11,7 @@ package llm
 import (
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ type array = mlx.Array
 type linear struct {
 	w, scales, biases array
 	gs, bits          int
+	quant             bool // (only in stripped copies: the layer is quantised)
 }
 
 func (l linear) apply(x array) array {
@@ -70,6 +72,11 @@ type layer struct {
 	delta            *deltaNet
 	mlp              *mlp
 	moe              *moe
+
+	// Qwen4 (qwen4_darwin_arm64.go)
+	attnHC, mlpHC *hcGate
+	idx           *indexer
+	ple           *pleLayer
 }
 
 // model is a loaded checkpoint.
@@ -88,7 +95,33 @@ type model struct {
 	attnScale float32
 
 	qScale, kScale array // the gated delta-net's q/k scales as RMSNorm weights
+
+	// Qwen4: the streams' mixer before the head, a weight of ones (an RMSNorm without weight), the MTP head
+	mixer *hcGate
+	ones  array
+	mtp   *mtpHead
+
+	gdTraceKernel *mlx.Kernel
+	trace         []layerTrace // while a draft check runs: what each layer needs to stop after any of its tokens
+	traceLayer    int          // the layer running
 }
+
+// layerTrace is what a layer's recurrent state is made of during a step, for every one of its tokens.
+type layerTrace struct {
+	convIn, states   array // the gated delta-net's convolution input [1, K−1+L, convDim]; its state after each token
+	pleFull, pleHist array // the PLE layer's convolution input [1, stateLen+L, hc·d]; its tokens [1, n−1+L]
+}
+
+// tracing is the running layer's trace (nil: no draft check runs).
+func (md *model) tracing() *layerTrace {
+	if md.trace == nil {
+		return nil
+	}
+	return &md.trace[md.traceLayer]
+}
+
+// useMTP: Qwen4's multi-token-prediction head is loaded and drafts tokens (MLXLAB_LLM_MTP=0: not).
+var useMTP = os.Getenv("MLXLAB_LLM_MTP") != "0"
 
 // loadModel maps the checkpoint's safetensors files (MLX loads them lazily) and wires the layers.
 func loadModel(dir string, cfg *Config) (*model, error) {
@@ -103,7 +136,8 @@ func loadModel(dir string, cfg *Config) (*model, error) {
 			return nil, fmt.Errorf("%s: %w", filepath.Base(f), err)
 		}
 		for k, v := range m {
-			if strings.HasPrefix(k, "vision_tower") || strings.HasPrefix(k, "model.visual") || strings.Contains(k, "mtp.") {
+			if strings.HasPrefix(k, "vision_tower") || strings.HasPrefix(k, "model.visual") || strings.HasPrefix(k, "model.vision_tower") ||
+				(strings.Contains(k, "mtp.") && !(cfg.Qwen4() && useMTP)) {
 				mlx.Free(v)
 				continue
 			}
@@ -127,6 +161,9 @@ func (md *model) free() {
 
 func (md *model) wire() (err error) {
 	c := md.cfg
+	if c.Qwen4() {
+		return md.wire4()
+	}
 	prefix, head := "model.", "lm_head"
 	if _, ok := md.weights["language_model.model.embed_tokens.weight"]; ok {
 		prefix, head = "language_model.model.", "language_model.lm_head"
@@ -240,26 +277,42 @@ func (md *model) materialize() {
 // ---------- caches ----------
 
 // layerCache is one layer's state: keys and values of the attention (grown in steps), or the gated delta-net's
-// convolution window and recurrent state.
+// convolution window and recurrent state; Qwen4's attention adds its indexer's keys, a PLE layer its convolution
+// window and the last tokens (the n-gram hash).
 type layerCache struct {
-	keys, values array // [1, kvHeads, capacity, headDim]
-	conv, state  array // [1, K−1, convDim], [1, Hv, Dv, Dk] (float32)
+	keys, values      array // [1, kvHeads, capacity, headDim]
+	conv, state       array // [1, K−1, convDim], [1, Hv, Dv, Dk] (float32)
+	idxKeys, idxBlock array // [1, capacity, Di] the indexer's key of every token; [1, capacity/r, Di] of every block
+	pleConv, pleHist  array // [1, (K−1)·dilation, hc·d]; [1, n−1] int32
 }
 
-// cache is the whole model's state after offset tokens.
+// fields are the layer's arrays, in a fixed order.
+func (l *layerCache) fields() [8]*array {
+	return [8]*array{&l.keys, &l.values, &l.conv, &l.state, &l.idxKeys, &l.idxBlock, &l.pleConv, &l.pleHist}
+}
+
+// cache is the whole model's state after offset tokens. Qwen4 keeps the hyper-connection streams of the last
+// position (the MTP head's input) and the MTP head's own cache.
 type cache struct {
 	layers []layerCache
 	offset int
+	hyper  array // [1, 1, hc·d]
+	mtp    *cache
 }
 
 const kvStep = 256
 
 func (c *cache) free() {
-	for _, l := range c.layers {
-		mlx.Free(l.keys)
-		mlx.Free(l.values)
-		mlx.Free(l.conv)
-		mlx.Free(l.state)
+	for i := range c.layers {
+		for _, a := range c.layers[i].fields() {
+			mlx.Free(*a)
+		}
+	}
+	mlx.Free(c.hyper)
+	c.hyper = array{}
+	if c.mtp != nil {
+		c.mtp.free()
+		c.mtp = nil
 	}
 	c.layers = nil
 	c.offset = 0
@@ -270,13 +323,14 @@ func (c *cache) keep(next []layerCache) {
 	for i := range next {
 		old := c.layers[i]
 		n := next[i]
-		for _, pair := range [][2]*array{{&old.keys, &n.keys}, {&old.values, &n.values}, {&old.conv, &n.conv}, {&old.state, &n.state}} {
-			if pair[1].Valid() && *pair[0] != *pair[1] {
-				k := mlx.Keep(*pair[1])
-				mlx.Free(*pair[0])
-				*pair[1] = k
-			} else if !pair[1].Valid() {
-				*pair[1] = *pair[0]
+		of, nf := old.fields(), n.fields()
+		for j := range of {
+			if nf[j].Valid() && *of[j] != *nf[j] {
+				k := mlx.Keep(*nf[j])
+				mlx.Free(*of[j])
+				*nf[j] = k
+			} else if !nf[j].Valid() {
+				*nf[j] = *of[j]
 			}
 		}
 		c.layers[i] = n
@@ -287,12 +341,19 @@ func (c *cache) keep(next []layerCache) {
 // here). Arrays are immutable, so a copy is a second handle.
 func (c *cache) snapshot() *cache {
 	s := &cache{offset: c.offset, layers: make([]layerCache, len(c.layers))}
-	for i, l := range c.layers {
-		for _, pair := range [][2]*array{{&l.keys, &s.layers[i].keys}, {&l.values, &s.layers[i].values}, {&l.conv, &s.layers[i].conv}, {&l.state, &s.layers[i].state}} {
-			if pair[0].Valid() {
-				*pair[1] = mlx.Keep(*pair[0])
+	for i := range c.layers {
+		src, dst := c.layers[i].fields(), s.layers[i].fields()
+		for j := range src {
+			if src[j].Valid() {
+				*dst[j] = mlx.Keep(*src[j])
 			}
 		}
+	}
+	if c.hyper.Valid() {
+		s.hyper = mlx.Keep(c.hyper)
+	}
+	if c.mtp != nil {
+		s.mtp = c.mtp.snapshot()
 	}
 	return s
 }
@@ -302,6 +363,9 @@ func (c *cache) snapshot() *cache {
 // forward runs tokens (after the cache's offset) through the model and returns the logits of the last position
 // ([1, vocab], float32), updating the cache.
 func (md *model) forward(ids array, c *cache) array {
+	if md.cfg.Qwen4() {
+		return md.forward4(ids, c)
+	}
 	L := ids.Dim(1)
 	e := md.embed
 	h := mlx.Dequantize(mlx.Take(e.w, ids, 0), mlx.Take(e.scales, ids, 0), mlx.Take(e.biases, ids, 0), e.gs, e.bits)
@@ -395,6 +459,10 @@ func (md *model) deltaNet(d *deltaNet, x array, lc layerCache, out *layerCache) 
 	}
 	convIn := mlx.Concatenate([]array{convState, qkv}, 1)
 	out.conv = mlx.Contiguous(mlx.SliceAxis(convIn, 1, S, S+K-1))
+	tr := md.tracing()
+	if tr != nil {
+		tr.convIn = convIn
+	}
 	conv := fused.silu.Call(mlx.Conv1d(convIn, d.conv, 1, 0, 1, md.convDim))[0]
 
 	q := mlx.Reshape(mlx.SliceAxis(conv, 2, 0, md.keyDim), 1, S, c.LinearKHeads, c.LinearKDim)
@@ -410,7 +478,7 @@ func (md *model) deltaNet(d *deltaNet, x array, lc layerCache, out *layerCache) 
 	if !state.Valid() {
 		state = mlx.Zeros(mlx.Float32, 1, c.LinearVHeads, c.LinearVDim, c.LinearKDim)
 	}
-	res := md.gdKernel.Apply(mlx.KernelCall{
+	call := mlx.KernelCall{
 		Inputs: []array{q, k, v, g, beta, state, mlx.Int(S)},
 		Template: []mlx.TemplateArg{{Name: "InT", Dtype: x.Dtype()}, {Name: "StT", Dtype: mlx.Float32},
 			{Name: "Dk", Int: c.LinearKDim, IsInt: true}, {Name: "Dv", Int: c.LinearVDim, IsInt: true},
@@ -419,13 +487,28 @@ func (md *model) deltaNet(d *deltaNet, x array, lc layerCache, out *layerCache) 
 		Group:     [3]int{32, 4, 1},
 		OutShapes: [][]int{{1, S, c.LinearVHeads, c.LinearVDim}, {1, c.LinearVHeads, c.LinearVDim, c.LinearKDim}},
 		OutDtypes: []mlx.Dtype{x.Dtype(), mlx.Float32},
-	})
+	}
+	kernel := md.gdKernel
+	if tr != nil { // the state after every step as well (a draft check: the state after the accepted tokens)
+		kernel = md.gdTraceKernel
+		call.OutShapes = append(call.OutShapes, []int{S, c.LinearVHeads, c.LinearVDim, c.LinearKDim})
+		call.OutDtypes = append(call.OutDtypes, mlx.Float32)
+	}
+	res := kernel.Apply(call)
 	y, st := res[0], res[1]
 	out.state = st
+	if tr != nil {
+		tr.states = res[2]
+	}
 
-	// RMSNorm gated by SiLU(z), in float32
+	// RMSNorm gated by SiLU(z) (Qwen4: sigmoid(z)), in float32
 	n := mlx.RMSNorm(y, d.norm, c.RMSEps)
-	o := swiglu(z, n)
+	var o array
+	if c.GateSigmoid {
+		o = fused.sigmoidGate.Call(z, n)[0]
+	} else {
+		o = swiglu(z, n)
+	}
 	return d.out.apply(mlx.Reshape(o, 1, S, md.valueDim))
 }
 
@@ -477,7 +560,7 @@ func (md *model) switchGLU(m *moe, x, inds array, L, D int) array {
 // The element-wise chains, compiled (mx.compile, shapeless): one fused kernel each instead of up to six. Decoding a
 // token launches a few thousand kernels, so this is a third of the time per token (mlx-lm compiles the same ones).
 type fusedOps struct {
-	swiglu, silu, sigmoidMul, gates *mlx.Compiled
+	swiglu, silu, sigmoidMul, gates, sigmoidGate *mlx.Compiled
 }
 
 var fused *fusedOps // made on the engine's thread (wire)
@@ -491,7 +574,11 @@ func newFused() *fusedOps {
 		swiglu: one(func(in []array) array {
 			return mlx.AsType(mlx.Mul(mlx.SiLU(mlx.AsType(in[0], mlx.Float32)), mlx.AsType(in[1], mlx.Float32)), in[0].Dtype())
 		}),
-		silu:       one(func(in []array) array { return mlx.SiLU(in[0]) }),
+		silu: one(func(in []array) array { return mlx.SiLU(in[0]) }),
+		// sigmoid(gate)·x in float32, rounded to x's dtype (Qwen4's gated delta-net norm)
+		sigmoidGate: one(func(in []array) array {
+			return mlx.AsType(mlx.Mul(mlx.Sigmoid(mlx.AsType(in[0], mlx.Float32)), mlx.AsType(in[1], mlx.Float32)), in[1].Dtype())
+		}),
 		sigmoidMul: one(func(in []array) array { return mlx.Mul(in[0], mlx.Sigmoid(in[1])) }),
 		// the gated delta-net's decay g = exp(−exp(A_log)·softplus(a + dt_bias)) (negA = −exp(A_log), float32) and
 		// write strength beta = sigmoid(b)
@@ -505,6 +592,14 @@ func newFused() *fusedOps {
 }
 
 func swiglu(gate, up array) array { return fused.swiglu.Call(gate, up)[0] }
+
+// gatedDeltaTraceSource is gatedDeltaSource that also writes the state after every step (states: [T, Hv, Dv, Dk],
+// one sequence).
+var gatedDeltaTraceSource = strings.Replace(gatedDeltaSource, "          // Increment data pointers to next time step", `          for (int i = 0; i < n_per_t; ++i) {
+            auto s_idx = n_per_t * dk_idx + i;
+            states[((t * Hv + hv_idx) * Dv + dv_idx) * Dk + s_idx] = static_cast<StT>(state[i]);
+          }
+          // Increment data pointers to next time step`, 1)
 
 // gatedDeltaSource is mlx-lm's gated delta-net step kernel (models/gated_delta.py, no mask, one gate per head):
 // for every head and time step, decay the state, read what it holds for k, correct it towards v, read it out with q.

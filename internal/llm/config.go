@@ -14,7 +14,7 @@ import (
 
 // Config is the part of a checkpoint's config.json the decoder needs.
 type Config struct {
-	ModelType     string // qwen3, qwen3_moe, qwen3_5, qwen3_5_moe
+	ModelType     string // qwen3, qwen3_moe, qwen3_5, qwen3_5_moe, qwen4_moe
 	Hidden        int
 	Layers        int
 	Heads         int
@@ -36,6 +36,19 @@ type Config struct {
 	NormTopK                                                                bool
 	MLPOnlyLayers                                                           []int
 
+	// Qwen4: hyper-connections (HCCount residual streams of Hidden each, mixed by a low-rank gate), the sparse
+	// attention's indexer (keys pooled per IdxRatio tokens, IdxBudget tokens per query), the n-gram embedding of the
+	// PLE layers (1-based layer numbers), the multi-token-prediction head (MTPLayers)
+	HCCount, HCLowRank                                         int
+	IdxHeads, IdxKVHeads, IdxHeadDim, IdxBudget, IdxRatio      int
+	NGramSize, HeadsPerNGram, NGramVocabBase, PLEDim, PLEConvK int
+	PLELayers                                                  []int
+	Seed                                                       int64
+	NGramEOS                                                   int      // the token before the first (text_config's eos_token_id)
+	LayerTypes                                                 []string // "linear_attention" | "full_attention" per layer
+	GateSigmoid                                                bool     // the gated delta-net's output norm is gated by sigmoid (else SiLU)
+	MTPLayers                                                  int
+
 	// quantisation (affine): default group size and bits, per-layer exceptions by weight path
 	GroupSize, Bits int
 	QuantOverride   map[string][2]int
@@ -46,8 +59,37 @@ type Config struct {
 // Hybrid: the model has gated delta-net layers.
 func (c *Config) Hybrid() bool { return c.FullAttnInterval > 0 && c.LinearVHeads > 0 }
 
+// Qwen4: the model has hyper-connections (Qwen4's decoder: forward4).
+func (c *Config) Qwen4() bool { return c.HCCount > 0 }
+
 // IsLinear: layer i is a gated delta-net layer.
-func (c *Config) IsLinear(i int) bool { return c.Hybrid() && (i+1)%c.FullAttnInterval != 0 }
+func (c *Config) IsLinear(i int) bool {
+	if len(c.LayerTypes) == c.Layers && c.Layers > 0 {
+		return c.LayerTypes[i] == "linear_attention"
+	}
+	return c.Hybrid() && (i+1)%c.FullAttnInterval != 0
+}
+
+// IsPLE: layer i (0-based) has a PLE layer; its index among them.
+func (c *Config) IsPLE(i int) (int, bool) {
+	for k, l := range c.PLELayers {
+		if l == i+1 {
+			return k, true
+		}
+	}
+	return 0, false
+}
+
+// attentionLayers is the number of full-attention layers (the KV cache).
+func (c *Config) attentionLayers() int {
+	n := 0
+	for i := 0; i < c.Layers; i++ {
+		if !c.IsLinear(i) {
+			n++
+		}
+	}
+	return n
+}
 
 // IsMoE: layer i has a Mixture of Experts block.
 func (c *Config) IsMoE(i int) bool {
@@ -72,7 +114,7 @@ func (c *Config) Quant(path string) (groupSize, bits int) {
 }
 
 // Supported model types.
-var supportedTypes = map[string]bool{"qwen3": true, "qwen3_moe": true, "qwen3_5": true, "qwen3_5_moe": true}
+var supportedTypes = map[string]bool{"qwen3": true, "qwen3_moe": true, "qwen3_5": true, "qwen3_5_moe": true, "qwen4_moe": true}
 
 // ParseConfig reads config.json (a text model's, or a vision-language model's with text_config: its vision tower is
 // not used).
@@ -103,15 +145,19 @@ func ParseConfig(raw []byte) (*Config, error) {
 		_ = json.Unmarshal(r, &modelType)
 	}
 	if !supportedTypes[modelType] {
-		return nil, fmt.Errorf("config.json: model type %q is not supported (the built-in chat runs qwen3, qwen3_moe, qwen3_5, qwen3_5_moe)", modelType)
+		return nil, fmt.Errorf("config.json: model type %q is not supported (the built-in chat runs qwen3, qwen3_moe, qwen3_5, qwen3_5_moe, qwen4_moe)", modelType)
 	}
-	c := &Config{ModelType: modelType, RMSEps: 1e-6, RopeTheta: 1e6, PartialRotary: 1, NormTopK: modelType == "qwen3_5_moe"}
+	c := &Config{ModelType: modelType, RMSEps: 1e-6, RopeTheta: 1e6, PartialRotary: 1, NormTopK: modelType == "qwen3_5_moe" || modelType == "qwen4_moe"}
 	for key, dst := range map[string]*int{"hidden_size": &c.Hidden, "num_hidden_layers": &c.Layers, "num_attention_heads": &c.Heads,
 		"num_key_value_heads": &c.KVHeads, "head_dim": &c.HeadDim, "intermediate_size": &c.Intermediate, "vocab_size": &c.Vocab,
 		"linear_num_key_heads": &c.LinearKHeads, "linear_num_value_heads": &c.LinearVHeads, "linear_key_head_dim": &c.LinearKDim,
 		"linear_value_head_dim": &c.LinearVDim, "linear_conv_kernel_dim": &c.ConvKernel, "full_attention_interval": &c.FullAttnInterval,
 		"num_experts": &c.Experts, "num_experts_per_tok": &c.ExpertsPerTok, "moe_intermediate_size": &c.MoEIntermediate,
-		"shared_expert_intermediate_size": &c.SharedIntermediate, "decoder_sparse_step": &c.SparseStep} {
+		"shared_expert_intermediate_size": &c.SharedIntermediate, "decoder_sparse_step": &c.SparseStep,
+		"hc_count": &c.HCCount, "hc_lowrank": &c.HCLowRank, "indexer_n_heads": &c.IdxHeads, "indexer_kv_heads": &c.IdxKVHeads,
+		"indexer_head_dim": &c.IdxHeadDim, "indexer_budget": &c.IdxBudget, "indexer_compress_ratio": &c.IdxRatio,
+		"ngram_size": &c.NGramSize, "heads_per_ngram": &c.HeadsPerNGram, "ngram_vocab_size_base": &c.NGramVocabBase,
+		"ple_embed_dim": &c.PLEDim, "ple_conv_kernel_size": &c.PLEConvK, "mtp_num_hidden_layers": &c.MTPLayers} {
 		get(key, dst)
 	}
 	var f float64
@@ -145,7 +191,11 @@ func ParseConfig(raw []byte) (*Config, error) {
 	get("norm_topk_prob", &c.NormTopK)
 	get("mlp_only_layers", &c.MLPOnlyLayers)
 	get("attn_output_gate", &c.AttnGate)
-	if strings.HasPrefix(modelType, "qwen3_5") {
+	if modelType == "qwen4_moe" {
+		if err := c.parseQwen4(text, get); err != nil {
+			return nil, err
+		}
+	} else if strings.HasPrefix(modelType, "qwen3_5") {
 		c.AttnGate = true // Qwen3.5's attention is always gated (mlx-lm's Qwen3NextAttention)
 		if c.FullAttnInterval == 0 {
 			c.FullAttnInterval = 4
@@ -222,17 +272,86 @@ func ParseConfig(raw []byte) (*Config, error) {
 		return nil, fmt.Errorf("config.json: incomplete linear-attention settings")
 	case c.Experts > 0 && (c.ExpertsPerTok == 0 || c.MoEIntermediate == 0):
 		return nil, fmt.Errorf("config.json: incomplete Mixture-of-Experts settings")
+	case c.Qwen4() && (c.IdxHeads == 0 || c.IdxHeadDim == 0 || c.IdxRatio == 0 || c.IdxBudget == 0 || c.HCLowRank == 0 ||
+		c.IdxKVHeads != 1 || len(c.LayerTypes) != c.Layers || c.LinearVHeads == 0):
+		return nil, fmt.Errorf("config.json: incomplete Qwen4 settings")
+	case c.Qwen4() && len(c.PLELayers) > 0 && (c.NGramSize < 2 || c.HeadsPerNGram == 0 || c.NGramVocabBase == 0 || c.PLEDim == 0 ||
+		c.PLEDim%((c.NGramSize-1)*c.HeadsPerNGram) != 0):
+		return nil, fmt.Errorf("config.json: incomplete Qwen4 n-gram settings")
 	case c.Heads%c.KVHeads != 0:
 		return nil, fmt.Errorf("config.json: %d heads, %d key/value heads", c.Heads, c.KVHeads)
 	}
 	return c, nil
 }
 
-// ToolFormat is how the model writes tool calls: "json" (<tool_call>{"name":…,"arguments":…}</tool_call>, Qwen3) or
-// "xml" (<tool_call><function=…><parameter=…>…</parameter></function></tool_call>, Qwen3.5/3.6).
+// ToolFormat is the model's prompt and tool-call format: "json" (<tool_call>{"name":…,"arguments":…}</tool_call>,
+// Qwen3), "xml" (<tool_call><function=…><parameter=…>…</parameter></function></tool_call>, Qwen3.5/3.6) or "qwen4"
+// (Qwen4's template: the same calls, tool results in their own turns).
 func (c *Config) ToolFormat() string {
+	if strings.HasPrefix(c.ModelType, "qwen4") {
+		return "qwen4"
+	}
 	if strings.HasPrefix(c.ModelType, "qwen3_5") {
 		return "xml"
 	}
 	return "json"
+}
+
+// parseQwen4 reads Qwen4's settings (mlx-lm's qwen4_exp TextArgs): layer_types (the QSA layers saved as
+// "indexed_attention" are full attention with the indexer), the n-gram hash seed (not in config.json: 1234), the
+// gated delta-net's output gate, the attention's output gate (always).
+func (c *Config) parseQwen4(text map[string]json.RawMessage, get func(string, any) bool) error {
+	c.AttnGate = true
+	if c.FullAttnInterval == 0 {
+		c.FullAttnInterval = 4
+	}
+	if c.PLEConvK == 0 {
+		c.PLEConvK = 4
+	}
+	c.Seed = 1234
+	get("seed", &c.Seed)
+	get("ple_layer_ids", &c.PLELayers)
+	var types []string
+	get("layer_types", &types)
+	if len(types) == 0 {
+		for i := 0; i < c.Layers; i++ {
+			t := "linear_attention"
+			if (i+1)%c.FullAttnInterval == 0 {
+				t = "full_attention"
+			}
+			types = append(types, t)
+		}
+	}
+	for i, t := range types {
+		switch t {
+		case "indexed_attention", "full_attention":
+			types[i] = "full_attention"
+		case "linear_attention":
+		default:
+			return fmt.Errorf("config.json: layer type %q is not supported", t)
+		}
+	}
+	c.LayerTypes = types
+	gate, act := "", "silu"
+	get("output_gate_type", &gate)
+	get("hidden_act", &act)
+	if gate == "" {
+		gate = act
+	}
+	c.GateSigmoid = gate == "sigmoid"
+	// the n-gram hash's EOS: text_config's eos_token_id (its first, if a list), not the generation's
+	var eos any
+	if r, ok := text["eos_token_id"]; ok && json.Unmarshal(r, &eos) == nil {
+		switch v := eos.(type) {
+		case float64:
+			c.NGramEOS = int(v)
+		case []any:
+			if len(v) > 0 {
+				if n, ok := v[0].(float64); ok {
+					c.NGramEOS = int(n)
+				}
+			}
+		}
+	}
+	return nil
 }

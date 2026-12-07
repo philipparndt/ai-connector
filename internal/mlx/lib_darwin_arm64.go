@@ -37,6 +37,7 @@ var (
 	cArrayDataF32    func(a uintptr) unsafe.Pointer
 	cArrayDataI32    func(a uintptr) unsafe.Pointer
 	cArrayDataU32    func(a uintptr) unsafe.Pointer
+	cArrayDataI64    func(a uintptr) unsafe.Pointer
 
 	cGPUStream  func() uintptr
 	cCPUStream  func() uintptr
@@ -74,6 +75,8 @@ var (
 
 	cAdd, cSubtract, cMultiply, cDivide, cMaximum, cMatmul, cLogaddexp, cFloorDivide binaryFn
 	cLess, cGreaterEqual                                                             binaryFn
+	cMinimum, cEqual, cLessEqual, cBitwiseXor, cRemainder, cLogicalAnd               binaryFn
+	cAbs, cSign                                                                      unaryFn
 	cCumsum                                                                          func(res *uintptr, a uintptr, axis int32, reverse, inclusive bool, s uintptr) int32
 	cPutAlongAxis                                                                    func(res *uintptr, a, idx, vals uintptr, axis int32, s uintptr) int32
 	cCategorical                                                                     func(res *uintptr, logits uintptr, axis int32, key, s uintptr) int32
@@ -206,6 +209,7 @@ func bind(lib uintptr) (err error) {
 	reg(&cArrayDataF32, "mlx_array_data_float32")
 	reg(&cArrayDataI32, "mlx_array_data_int32")
 	reg(&cArrayDataU32, "mlx_array_data_uint32")
+	reg(&cArrayDataI64, "mlx_array_data_int64")
 	reg(&cGPUStream, "mlx_default_gpu_stream_new")
 	reg(&cCPUStream, "mlx_default_cpu_stream_new")
 	reg(&cStreamFree, "mlx_stream_free")
@@ -237,11 +241,12 @@ func bind(lib uintptr) (err error) {
 	reg(&cClearCache, "mlx_clear_cache")
 	for name, f := range map[string]*binaryFn{"add": &cAdd, "subtract": &cSubtract, "multiply": &cMultiply, "divide": &cDivide,
 		"maximum": &cMaximum, "matmul": &cMatmul, "logaddexp": &cLogaddexp, "floor_divide": &cFloorDivide,
-		"less": &cLess, "greater_equal": &cGreaterEqual} {
+		"less": &cLess, "greater_equal": &cGreaterEqual, "minimum": &cMinimum, "equal": &cEqual, "less_equal": &cLessEqual,
+		"bitwise_xor": &cBitwiseXor, "remainder": &cRemainder, "logical_and": &cLogicalAnd} {
 		reg(f, "mlx_"+name)
 	}
 	for name, f := range map[string]*unaryFn{"sigmoid": &cSigmoid, "exp": &cExp, "log": &cLog, "negative": &cNegative,
-		"square": &cSquare, "sqrt": &cSqrt, "rsqrt": &cRsqrt, "copy": &cCopy} {
+		"square": &cSquare, "sqrt": &cSqrt, "rsqrt": &cRsqrt, "copy": &cCopy, "abs": &cAbs, "sign": &cSign} {
 		reg(f, "mlx_"+name)
 	}
 	reg(&cCategorical, "mlx_random_categorical")

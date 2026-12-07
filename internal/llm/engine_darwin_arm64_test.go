@@ -4,7 +4,9 @@ package llm
 
 import (
 	"context"
+
 	"encoding/json"
+	"github.com/philipparndt/ai-connector/internal/mlx"
 	"os"
 	"slices"
 	"strings"
@@ -54,13 +56,14 @@ func TestLogits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		maxDiff, argGot, argRef := float32(0), 0, 0
+		maxDiff, selfMax, argGot, argRef := float32(0), float32(0), 0, 0
 		var sum, self float64
 		for i := range got {
 			maxDiff = max(maxDiff, abs32(got[i]-r.Logits[i]))
 			sum += float64(abs32(got[i] - r.Logits[i]))
 			if len(r.Logits2) == len(got) {
 				self += float64(abs32(r.Logits2[i] - r.Logits[i]))
+				selfMax = max(selfMax, abs32(r.Logits2[i]-r.Logits[i]))
 			}
 			if got[i] > got[argGot] {
 				argGot = i
@@ -69,9 +72,11 @@ func TestLogits(t *testing.T) {
 				argRef = i
 			}
 		}
-		t.Logf("split %d: max |Δlogit| %.3f, mean %.4f (mlx-lm whole vs. halves: mean %.4f), top token %d (mlx-lm %d), top logit %.3f (mlx-lm %.3f)",
-			split, maxDiff, sum/float64(len(got)), self/float64(len(got)), argGot, argRef, got[argGot], r.Logits[argRef])
-		if argGot != argRef || maxDiff > 1.0 {
+		t.Logf("split %d: max |Δlogit| %.3f, mean %.4f (mlx-lm whole vs. halves: max %.3f, mean %.4f), top token %d (mlx-lm %d), top logit %.3f (mlx-lm %.3f)",
+			split, maxDiff, sum/float64(len(got)), selfMax, self/float64(len(got)), argGot, argRef, got[argGot], r.Logits[argRef])
+		// bf16 noise: a model whose logits move more when mlx-lm itself only splits the prompt (Qwen4: up to ~1.7) may
+		// differ from it as much
+		if argGot != argRef || maxDiff > max(1.0, 1.25*selfMax) {
 			t.Errorf("split %d: logits differ from mlx-lm (max %.3f)", split, maxDiff)
 		}
 	}
@@ -104,6 +109,9 @@ func TestBench(t *testing.T) {
 		_, peak := e.Memory()
 		t.Logf("run %d: prompt %d tokens at %.0f tokens/s (first token %.2f s), %d tokens at %.1f tokens/s, peak %.1f GB",
 			run, st.PromptTokens, st.PrefillPerSecond(), st.FirstToken.Seconds(), st.Tokens, st.TokensPerSecond(), float64(peak)/(1<<30))
+		if st.Drafted > 0 {
+			t.Logf("run %d: %d of %d drafts accepted (%.0f%%)", run, st.Accepted, st.Drafted, 100*float64(st.Accepted)/float64(st.Drafted))
+		}
 	}
 	if prof {
 		t.Log(ProfReport())
@@ -173,4 +181,134 @@ func TestGenerate(t *testing.T) {
 	if st2.CachedTokens != st.PromptTokens {
 		t.Errorf("round 2 reused %d tokens, want %d", st2.CachedTokens, st.PromptTokens)
 	}
+}
+
+// Drafts change nothing but the speed: greedy answers with and without Qwen4's MTP head (MLXLAB_LLM_DIR=<a model
+// with one>, MLXLAB_LLM_BENCH=<prompt file>). The check runs several tokens in one step, and this model's logits
+// move by up to ~2 with how the tokens are batched (mlx-lm's own do, TestLogits): the answers may part where two
+// tokens are that close — but only there.
+func TestMTPSameAnswer(t *testing.T) {
+	dir, p := os.Getenv("MLXLAB_LLM_DIR"), os.Getenv("MLXLAB_LLM_BENCH")
+	if dir == "" || p == "" {
+		t.Skip("MLXLAB_LLM_DIR / MLXLAB_LLM_BENCH not set")
+	}
+	prompt, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if e.md.mtp == nil {
+		t.Skip("no MTP head")
+	}
+	answer := func() ([]int, Stats) {
+		e.prompt = nil
+		var b strings.Builder
+		st, err := e.Generate(context.Background(), string(prompt), Options{MaxTokens: 200}, func(s string) { b.WriteString(s) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.tok.Encode(b.String()), st
+	}
+	with, st := answer()
+	head := e.md.mtp
+	e.md.mtp = nil
+	without, _ := answer()
+	e.md.mtp = head
+	same := 0
+	for same < len(with) && same < len(without) && with[same] == without[same] {
+		same++
+	}
+	t.Logf("%d tokens with drafts, %d without, the same for %d; %d of %d drafts accepted", len(with), len(without), same, st.Accepted, st.Drafted)
+	if same == len(with) || same == len(without) {
+		return
+	}
+	// the parting: the two tokens' logits after the common prefix (in one step)
+	ids := append(e.tok.Encode(string(prompt)), without[:same]...)
+	_ = e.do(func() error {
+		c := &cache{}
+		defer c.free()
+		l := e.md.forward(idsArray(ids), c).Float32s()
+		a, b := l[with[same]], l[without[same]]
+		t.Logf("parted after %d tokens: %q %.3f (with drafts), %q %.3f (without)", same,
+			e.tok.DecodeBytes(with[same:same+1], false), a, e.tok.DecodeBytes(without[same:same+1], false), b)
+		if abs32(a-b) > 2 {
+			t.Errorf("not a close call: the drafts changed the answer")
+		}
+		return nil
+	})
+}
+
+// After a rejected draft the state is the one after the accepted tokens: the logits of the next token are those of
+// running the tokens one by one (up to the batching's rounding).
+func TestMTPStopAfter(t *testing.T) {
+	dir, p := os.Getenv("MLXLAB_LLM_DIR"), os.Getenv("MLXLAB_LLM_BENCH")
+	if dir == "" || p == "" {
+		t.Skip("MLXLAB_LLM_DIR / MLXLAB_LLM_BENCH not set")
+	}
+	prompt, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if !e.Cfg.Qwen4() {
+		t.Skip("not Qwen4")
+	}
+	ids := e.tok.Encode(string(prompt))
+	a, b, wrong := 9707, 1879, 553
+	_ = e.do(func() error {
+		run := func(steps func(c *cache) array) []float32 {
+			c := &cache{}
+			defer c.free()
+			mlx.Eval(e.md.forward(idsArray(ids), c))
+			return steps(c).Float32s()
+		}
+		oneByOne := run(func(c *cache) array {
+			e.md.forward(idsArray([]int{a}), c)
+			return e.md.forward(idsArray([]int{b}), c)
+		})
+		diff := func(l []float32) (float32, float32) {
+			var maxD, sum float32
+			for i := range oneByOne {
+				d := abs32(oneByOne[i] - l[i])
+				maxD, sum = max(maxD, d), sum+d
+			}
+			return maxD, sum / float32(len(l))
+		}
+		// the batching's own rounding: a and b in one step
+		together := run(func(c *cache) array {
+			return mlx.Reshape(mlx.SliceAxis(e.md.logits4(e.md.streams4(idsArray([]int{a, b}), c)), 1, 1, 2), 1, e.Cfg.Vocab)
+		})
+		_, noise := diff(together)
+		rejectedAfter := func(in []int, m int) []float32 {
+			return run(func(c *cache) array {
+				p := c.offset
+				e.md.trace = make([]layerTrace, len(e.md.layers))
+				h := e.md.streams4(idsArray(in), c)
+				trace := e.md.trace
+				e.md.trace = nil
+				mlx.Eval(append(c.arrays(), h)...)
+				c.stopAfter(e.md, trace, p, m)
+				return e.md.forward(idsArray([]int{b}), c)
+			})
+		}
+		// the control: the state after the rejected token instead
+		_, wrongState := diff(rejectedAfter([]int{a, wrong}, 1))
+		t.Logf("one step for a and b: mean |Δlogit| %.4f; the state after the rejected draft: %.4f", noise, wrongState)
+		for _, in := range [][]int{{a, wrong}, {a, wrong, wrong}} {
+			maxD, mean := diff(rejectedAfter(in, 0))
+			t.Logf("%d drafts rejected: max |Δlogit| %.3f, mean %.4f", len(in)-1, maxD, mean)
+			if mean > 2*noise || mean > wrongState/2 {
+				t.Errorf("%d drafts rejected: the state is not the one after the accepted token", len(in)-1)
+			}
+		}
+		return nil
+	})
 }

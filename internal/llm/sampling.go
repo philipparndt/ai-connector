@@ -7,6 +7,10 @@ import (
 	"strings"
 )
 
+// MaxPromptTokens is the longest conversation the built-in model takes (the prompt, in tokens): what Claude Code is
+// told the context window is (ai-connector claude).
+const MaxPromptTokens = 65536
+
 // Options steer a generation. The zero value is greedy decoding (the guard's judge wants exactly that); a chat
 // takes the model's defaults (Engine.Defaults) and changes what the request sets.
 type Options struct {

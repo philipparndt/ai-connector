@@ -26,8 +26,9 @@ func TestDefaultByMemory(t *testing.T) {
 		{24 * gb, "qwen3.5-9b"},
 		{32 * gb, "qwen3.5-9b"},
 		{36 * gb, "qwen3.6-35b-a3b"},
-		{64 * gb, "qwen3.6-35b-a3b"},
-		{192 * gb, "qwen3.6-35b-a3b"}, // the dense 27B only on request
+		{63 * gb, "qwen3.6-35b-a3b"},
+		{64 * gb, "qwen4-35b-a3b"},
+		{192 * gb, "qwen4-35b-a3b"}, // the dense 27B only on request
 	} {
 		if got := Default(c.mem).Short; got != c.want {
 			t.Errorf("%d GB: %s, want %s", c.mem/gb, got, c.want)

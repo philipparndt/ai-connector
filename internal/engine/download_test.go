@@ -171,7 +171,7 @@ func TestSetupModelsRecommended(t *testing.T) {
 		mem        int64
 		chat, flux bool
 		want       string
-	}{{64 * gb, true, true, "qwen3.6-35b-a3b"}, {96 * gb, true, true, "qwen3.6-35b-a3b"}, {32 * gb, true, true, "qwen3.5-9b"},
+	}{{64 * gb, true, true, "qwen4-35b-a3b"}, {96 * gb, true, true, "qwen4-35b-a3b"}, {32 * gb, true, true, "qwen3.5-9b"},
 		{48 * gb, true, true, "qwen3.5-9b"}, {16 * gb, true, false, "qwen3.5-4b"}, {8 * gb, true, false, "qwen3.5-4b"}} {
 		got := ""
 		for _, m := range d.Models(context.Background(), x.mem, false) {
