@@ -187,12 +187,12 @@ func licenceOf(m *Model) (string, bool) {
 	return "", m.NonCommercial
 }
 
-// RecommendedChat is the chat model to propose for a machine with mem bytes of memory: Qwen3.6 35B-A3B from 64 GB,
-// the dense 9B from 32 GB, else the 4B.
+// RecommendedChat is the chat model to propose for a machine with mem bytes of memory: Qwen4 35B-A3B from 64 GB,
+// the dense Qwen3.5 9B from 32 GB, else the 4B.
 func RecommendedChat(mem int64) string {
 	switch {
 	case mem >= 64*gb:
-		return llm.Qwen36_35BA3B.Short
+		return llm.Qwen4_35BA3B.Short
 	case mem >= 32*gb:
 		return llm.Qwen35_9B.Short
 	}

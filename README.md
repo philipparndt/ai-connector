@@ -147,6 +147,7 @@ ai-connector local --lan                 # other computers too: port 8485, Bonjo
 ai-connector local --lan --install       # start it at login with these flags (--uninstall)
 ai-connector local --print-token         # the apps' token, to type into an app on another computer
 ai-connector ui                          # its console in the browser, signed in (--print: just the link)
+ai-connector claude                      # Claude Code on its default chat model (--model NAME, --print-env)
 ```
 
 Apps on this computer find the address and a client token in `<files>/local-ai.json` while it runs (docs/api.md,
@@ -154,6 +155,14 @@ Apps on this computer find the address and a client token in `<files>/local-ai.j
 PIN, approve it at `<address>/pin`; linked apps get Claude Code here too. Its files are in `<files>/local` (apart from
 `ai-connector vboard`'s); one runs at a time per `$MLXLAB_HOME`. `ai-connector serve --standalone` is the same;
 `ai-connector local --help` for the rest.
+
+`ai-connector claude [claude args…]` starts Claude Code (`claude`, on the PATH) against it: the server answers
+Anthropic's Messages API (`/v1/messages`, docs/api.md), so Claude Code runs on the local default chat model (as
+`GET /v1/models` marks it: the worker's own choice for its memory, Qwen4 35B-A3B from 64 GB; `--model NAME` for
+another). It tells Claude Code the context window (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`, 65536: the longest prompt the
+built-in model takes; a value of your own stays), so Claude Code compacts in time. The first answer reads Claude Code's
+long system prompt (~12k tokens, about 20 s); the rounds after it continue from the prompt cache. `--print-env` prints
+the `export` lines instead, for another shell or tool.
 
 ### Console
 
@@ -226,9 +235,14 @@ bin/ai-connector run --frames 49 --size 512x320 ltx-2.5-hq-q8 "a red fox trots t
 
 ## Models
 
+Qwen4 35B-A3B (`qwen4-35b-a3b`, the chat model for Macs with 64 GB or more) brings a multi-token-prediction head:
+it drafts the next token and the model checks it in the same step as its own, about 1.3× faster answers with the very
+same text. `MLXLAB_LLM_MTP=0` turns it off (0.5 GB less), `MLXLAB_LLM_MTP_DRAFT=2` drafts two tokens a step (slower on
+the machines measured so far).
+
 | kind | model | runs on | size |
 |---|---|---|---|
-| chat | Qwen3.5 4B / 9B, Qwen3.6 35B-A3B / 27B (vboard's catalogue), plus any Qwen3.x MLX model in LM Studio or the HF cache | MLX from Go (vboard-ai's engine, no Python) | 3–19 GB |
+| chat | Qwen3.5 4B / 9B, Qwen3.6 35B-A3B / 27B, Qwen4 35B-A3B (vboard's catalogue; Qwen4 from 64 GB, with multi-token prediction), plus any Qwen3.x/4 MLX model in LM Studio or the HF cache | MLX from Go (vboard-ai's engine, no Python) | 3–35 GB |
 | embed | Qwen3-Embedding-0.6B: cosine similarities between texts | Go (Accelerate / Metal) | 1.1 GB |
 | classify | Laya typed-decisions: a choice question about every text | Go (Accelerate / Metal) | 0.8 GB |
 | image | FLUX.2 [klein] 4B (Apache 2.0), 9B (non-commercial, gated), 4B base; Z-Image Turbo (6B, Apache 2.0, text to image in 9 steps: the one for 16 GB Macs); Qwen-Image 2512 (text to image) and Qwen-Image-Edit 2511 (edits reference images only; both Apache 2.0, 20B), Qwen-Image 2.1 (Qwen Research License, non-commercial); SeedVR2 3B and 7B (upscale an image ×2 or ×4 up to 4096 px, Apache 2.0) | [mflux](https://github.com/filipstrand/mflux) 0.20.0 | FLUX 16 / 35 GB, Z-Image Turbo 5.5 GB (mflux's 4-bit pack, loaded as stored), Qwen-Image 54 GB (2.1: 31 GB), SeedVR2 7.3 / 17 GB download; transformer quantised to 8-bit when loaded (Qwen's text encoder and SeedVR2 stay bf16) |

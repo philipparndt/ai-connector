@@ -43,6 +43,9 @@ type Model struct {
 	// Images: a chat model that takes images with the messages (llm.Message.Images): Claude Code, and the models a
 	// local runtime says can see (LM Studio type "vlm", Ollama capability "vision"). The built-in MLX chat cannot.
 	Images bool `json:"images,omitempty"`
+	// Default: the chat model this machine answers with when none is named (llm.Finder.Resolve: the catalogue's
+	// model for its memory if it is here, else the largest one here) — the hub's default chat model
+	Default bool `json:"default,omitempty"`
 	// Audio: what a music, sound or speech model takes (audiocaps.go; vboard's generators)
 	Audio *AudioCaps `json:"audio,omitempty"`
 	// Params: what a model of a generic runtime takes besides the request's fields (docs/models.md, "Params"):
@@ -196,11 +199,12 @@ func NewCatalog(store *models.Store, finder *llm.Finder) *Catalog {
 
 	// chat: the catalogue of vboard-ai
 	known := map[string]bool{} // repositories and folders already listed
+	auto, _ := finder.Resolve("", false)
 	for i := range llm.Catalogue {
 		ch := llm.Catalogue[i]
 		known[strings.ToLower(ch.Repo)] = true
 		m := &Model{ID: ch.Short, Name: ch.Name, Kind: Chat, Backend: "mlx-go", About: ch.About, Size: ch.Size(), chat: &ch,
-			Sampling: ptr(llm.DefaultsFor(""))}
+			Sampling: ptr(llm.DefaultsFor("")), Default: auto.Chat != nil && auto.Chat.Short == ch.Short}
 		if ch, err := finder.Resolve(ch.Short, false); err == nil && ch.Dir != "" {
 			m.Here, m.Where = true, ch.Where+" ("+ch.Dir+")"
 			m.Sampling = ptr(llm.DefaultsFor(ch.Dir))

@@ -38,6 +38,8 @@ type Engine struct {
 type Stats struct {
 	PromptTokens, CachedTokens, Tokens int
 	Prefill, FirstToken, Total         time.Duration
+	// Drafted and Accepted count the multi-token-prediction head's drafts (Qwen4)
+	Drafted, Accepted int
 }
 
 // TokensPerSecond is the decoding speed (after the first token).
@@ -181,7 +183,7 @@ func ProfReport() string {
 }
 
 const (
-	maxPrompt    = 65536
+	maxPrompt    = MaxPromptTokens
 	prefillChunk = 512
 )
 
@@ -216,6 +218,9 @@ func (e *Engine) Generate(ctx context.Context, prompt string, o Options, onText 
 		if e.wired > 0 {
 			old := mlx.SetWiredLimit(e.wired)
 			defer mlx.SetWiredLimit(old)
+		}
+		if e.md.mtp != nil {
+			return e.generateSpec(ctx, ids, o, &st, start, func(tok int) { emit(e.tok.DecodeBytes([]int{tok}, false)) })
 		}
 		c, rest := e.startFrom(ids)
 		st.CachedTokens = len(ids) - len(rest)
@@ -311,12 +316,18 @@ func (e *Engine) startFrom(ids []int) (*cache, []int) {
 
 func (c *cache) arrays() []array {
 	var out []array
-	for _, l := range c.layers {
-		for _, a := range []array{l.keys, l.values, l.conv, l.state} {
+	for i := range c.layers {
+		for _, a := range c.layers[i].fields() {
 			if a.Valid() {
-				out = append(out, a)
+				out = append(out, *a)
 			}
 		}
+	}
+	if c.hyper.Valid() {
+		out = append(out, c.hyper)
+	}
+	if c.mtp != nil {
+		out = append(out, c.mtp.arrays()...)
 	}
 	return out
 }

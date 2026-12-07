@@ -174,14 +174,8 @@ func (s *Server) advertise(routed []*node, models []fleetModel, conf storedConne
 	if a.Model == "" {
 		a.Model = conf.Models.Chat // a chosen list's first may leave it to the connector's chat model
 	}
-	if a.Model == "" { // the default chat model
-		for _, m := range models {
-			// not Claude Code: it uses its owner's subscription, so a connector uses it only when chosen
-			if m.Kind == "chat" && m.Backend != "claude-code" && !strings.HasPrefix(m.ID, claudePrefix) && hereOn(m) {
-				fm, ok = m, true
-				break
-			}
-		}
+	if a.Model == "" {
+		fm, ok = defaultChat(models)
 	} else {
 		fm, ok = findModel(models, a.Model)
 	}
@@ -215,6 +209,24 @@ func (s *Server) advertise(routed []*node, models []fleetModel, conf storedConne
 
 // hereOn: a connected worker has the model's files. Only such a model is offered to vboard: nothing large is
 // downloaded for a board without the owner's click (vboard_setup.go).
+// defaultChat is the default chat model, not Claude Code (it uses its owner's subscription, so it is used only when
+// chosen): the one a connected worker that has it marks as its own default (the catalogue's model for its memory),
+// else the first chat model a connected worker has on disk. vboard's connectors, /v1/messages and GET /v1/models
+// ("default") share it.
+func defaultChat(models []fleetModel) (fleetModel, bool) {
+	for _, m := range models {
+		if m.Kind == "chat" && m.Default && !isClaudeModel(m.catalogModel) && hereOn(m) {
+			return m, true
+		}
+	}
+	for _, m := range models {
+		if m.Kind == "chat" && !isClaudeModel(m.catalogModel) && hereOn(m) {
+			return m, true
+		}
+	}
+	return fleetModel{}, false
+}
+
 func hereOn(fm fleetModel) bool {
 	for _, n := range fm.workers {
 		if nodeHas(n, fm.ID) {

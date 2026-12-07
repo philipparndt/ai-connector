@@ -33,6 +33,8 @@ func (s *Server) clientAPI(mux *http.ServeMux) {
 	api.HandleFunc("GET /v1/models", s.v1Models)
 	api.HandleFunc("POST /v1/embeddings", s.v1Embeddings)
 	api.HandleFunc("POST /v1/chat/completions", s.v1Chat)
+	api.HandleFunc("POST /v1/messages", s.v1Messages) // Anthropic's (anthropic.go)
+	api.HandleFunc("POST /v1/messages/count_tokens", s.v1CountTokens)
 	api.HandleFunc("POST /v1/systemone", s.layaClassify)
 	api.HandleFunc("POST /v1/classify", s.v1Classify)
 	api.HandleFunc("POST /embed", s.teiEmbed)
@@ -274,7 +276,9 @@ func float32Base64(v []float32) string {
 func (s *Server) v1Models(w http.ResponseWriter, r *http.Request) {
 	routed, _ := s.fleet.pick(r.Context())
 	data := []map[string]any{}
-	for _, m := range fleetModels(routed) {
+	models := fleetModels(routed)
+	def, _ := defaultChat(models)
+	for _, m := range models {
 		if m.Kind != "chat" && m.Kind != "embed" && m.Kind != "classify" {
 			continue
 		}
@@ -286,6 +290,9 @@ func (s *Server) v1Models(w http.ResponseWriter, r *http.Request) {
 			"kind": m.Kind, "workers": names}
 		if m.Kind == "chat" {
 			e["images"] = m.Images
+			if m.ID == def.ID {
+				e["default"] = true // the default chat model (defaultChat)
+			}
 		}
 		data = append(data, e)
 	}

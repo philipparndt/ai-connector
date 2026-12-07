@@ -19,6 +19,7 @@ type Engine struct {
 type Stats struct {
 	PromptTokens, CachedTokens, Tokens int
 	Prefill, FirstToken, Total         time.Duration
+	Drafted, Accepted                  int
 }
 
 func (s Stats) TokensPerSecond() float64  { return 0 }

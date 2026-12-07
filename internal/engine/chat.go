@@ -140,7 +140,7 @@ var errClientTools = errors.New("a chat has either a zone (tools on the worker) 
 func (b *ChatBackend) runRound(ctx context.Context, r Request, emit Emit) error {
 	g := &engineGen{eng: b.eng, opts: chatOptions(b.eng.Defaults(), r)}
 	emit.Status("answering …")
-	_, calls, err := agent.Round(ctx, g, withNow(r.Messages, time.Now()), r.Tools, r.Think,
+	_, calls, err := agent.Round(ctx, g, withToday(r.Messages, time.Now()), r.Tools, r.Think,
 		func(ev agent.Event) { emit(Event{Type: ev.Type, Text: ev.Text, File: ev.File, Data: ev.Data}) })
 	if g.rounds > 0 {
 		b.stats(g.sum, g.opts, emit)
@@ -210,9 +210,9 @@ func (g *engineGen) Format() string { return g.eng.Format }
 func (g *engineGen) Generate(ctx context.Context, prompt string, onText func(string)) error {
 	st, err := g.eng.Generate(ctx, prompt, g.opts, onText)
 	g.rounds++
-	tokens := g.sum.Tokens + st.Tokens
+	tokens, drafted, accepted := g.sum.Tokens+st.Tokens, g.sum.Drafted+st.Drafted, g.sum.Accepted+st.Accepted
 	g.sum = st
-	g.sum.Tokens = tokens
+	g.sum.Tokens, g.sum.Drafted, g.sum.Accepted = tokens, drafted, accepted
 	return err
 }
 
@@ -226,9 +226,15 @@ func (b *ChatBackend) stats(st llm.Stats, o llm.Options, emit Emit) {
 		"prefillSeconds": st.Prefill.Seconds(), "prefillPerSecond": st.PrefillPerSecond(),
 		"firstTokenSeconds": st.FirstToken.Seconds(), "tokensPerSecond": st.TokensPerSecond(),
 		"activeGB": float64(active) / (1 << 30), "peakGB": float64(peak) / (1 << 30),
+		// the multi-token-prediction head's drafts (Qwen4)
+		"drafted": st.Drafted, "accepted": st.Accepted,
 	}})
-	emit.Log(fmt.Sprintf("%d prompt tokens (%d cached) in %.1f s, %d tokens at %.1f tokens/s",
-		st.PromptTokens, st.CachedTokens, st.Prefill.Seconds(), st.Tokens, st.TokensPerSecond()))
+	drafts := ""
+	if st.Drafted > 0 {
+		drafts = fmt.Sprintf(", %d of %d drafts accepted", st.Accepted, st.Drafted)
+	}
+	emit.Log(fmt.Sprintf("%d prompt tokens (%d cached) in %.1f s, %d tokens at %.1f tokens/s%s",
+		st.PromptTokens, st.CachedTokens, st.Prefill.Seconds(), st.Tokens, st.TokensPerSecond(), drafts))
 }
 
 // nowPrefix starts the line that tells the model the date and time.
@@ -238,6 +244,18 @@ const nowPrefix = "Current date and time: "
 // this Mac at the end of the system prompt (a system message of its own if there is none). A line from an earlier
 // turn is replaced, so a long chat never carries an old date.
 func withNow(msgs []llm.Message, now time.Time) []llm.Message {
+	return withClock(msgs, now, "Monday, 2 January 2006, 15:04")
+}
+
+// withToday is withNow with the date only — for a caller's own agent (a chat with the caller's tools: Claude Code
+// and the like, which say the date themselves). Its round after round of a long conversation continue the prompt
+// cache only while the prompt stays the same; a time to the minute would change it every minute, and the whole
+// conversation would be read again.
+func withToday(msgs []llm.Message, now time.Time) []llm.Message {
+	return withClock(msgs, now, "Monday, 2 January 2006")
+}
+
+func withClock(msgs []llm.Message, now time.Time, layout string) []llm.Message {
 	zone, _ := now.Zone()
 	if name := now.Location().String(); name != "Local" && name != "" {
 		zone = name
@@ -248,7 +266,7 @@ func withNow(msgs []llm.Message, now time.Time) []llm.Message {
 			zone = link[i+len("zoneinfo/"):] // macOS: /var/db/timezone/zoneinfo/Europe/Berlin
 		}
 	}
-	line := nowPrefix + now.Format("Monday, 2 January 2006, 15:04") + " (" + zone + ", UTC" + now.Format("-07:00") + ")."
+	line := nowPrefix + now.Format(layout) + " (" + zone + ", UTC" + now.Format("-07:00") + ")."
 	out := make([]llm.Message, len(msgs))
 	copy(out, msgs)
 	for i, m := range out {

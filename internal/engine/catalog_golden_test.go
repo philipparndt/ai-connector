@@ -22,9 +22,10 @@ import (
 const goldenCatalog = "testdata/catalog.golden.json"
 
 type goldenFile struct {
-	Path   string `json:"path"`
-	Size   int64  `json:"size"`
-	SHA256 string `json:"sha256,omitempty"`
+	Path   string         `json:"path"`
+	Size   int64          `json:"size"`
+	SHA256 string         `json:"sha256,omitempty"`
+	From   *models.Origin `json:"from,omitempty"` // fetched from another repository
 }
 
 type goldenRepo struct {
@@ -85,7 +86,7 @@ var goldenMems = []int64{8, 16, 24, 32, 48, 64, 96, 128, 192, 512}
 func pinnedRepo(m models.Model) goldenRepo {
 	r := goldenRepo{Repo: m.Repo, Rev: m.Rev, Subdir: m.Subdir}
 	for _, f := range m.Files {
-		r.Files = append(r.Files, goldenFile{Path: f.Path, Size: f.Size, SHA256: f.SHA256})
+		r.Files = append(r.Files, goldenFile{Path: f.Path, Size: f.Size, SHA256: f.SHA256, From: f.From})
 	}
 	return r
 }

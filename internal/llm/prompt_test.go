@@ -8,7 +8,8 @@ import (
 )
 
 // testdata/prompts.json: a conversation with tools, tool calls (one with two calls) and tool results, rendered by the
-// models' own Jinja templates (Qwen3.6's chat_template.jinja, Qwen3-8B's) with transformers' renderer.
+// models' own Jinja templates (Qwen3.6's chat_template.jinja, Qwen3-8B's, Qwen4-35B-A3B's tokenizer-compat one) with
+// transformers' renderer.
 func TestRenderMatchesTemplates(t *testing.T) {
 	raw, err := os.ReadFile("testdata/prompts.json")
 	if err != nil {
@@ -52,6 +53,12 @@ func TestRenderMatchesTemplates(t *testing.T) {
 		}
 		msgs = append(msgs, msg)
 	}
+	// Qwen4: the last two tool results in the wrong order (the template sorts them by their calls), and a reasoning
+	// (vboard keeps it in the content)
+	swapped := append([]Message(nil), msgs...)
+	swapped[len(swapped)-2], swapped[len(swapped)-1] = swapped[len(swapped)-1], swapped[len(swapped)-2]
+	reasoning := append([]Message(nil), msgs[:4]...)
+	reasoning[2].Content = "<think>\nThe user greets.\nGreet back.\n</think>\n\n" + reasoning[2].Content
 	for _, c := range []struct {
 		key, format string
 		think       bool
@@ -64,6 +71,11 @@ func TestRenderMatchesTemplates(t *testing.T) {
 		{"qwen3_nothink", "json", false, msgs, tools},
 		{"qwen3_think", "json", true, msgs, tools},
 		{"qwen3_notools", "json", false, msgs[:2], nil},
+		{"qwen4_nothink", "qwen4", false, msgs, tools},
+		{"qwen4_think", "qwen4", true, msgs, tools},
+		{"qwen4_notools", "qwen4", false, msgs[:2], nil},
+		{"qwen4_swapped", "qwen4", false, swapped, tools},
+		{"qwen4_reasoning", "qwen4", true, reasoning, nil},
 	} {
 		got, want := Render(c.format, c.msgs, c.tools, c.think), ref.Rendered[c.key]
 		if got != want {

@@ -172,6 +172,17 @@ func TestSources(t *testing.T) {
 	if u := tmpl[0].URL(m, f); u != "https://art.example/api/huggingfaceml/hf/models/org/model/resolve/abc123/sub/config.json" || tmpl[0].Header.Get("Authorization") != "Bearer a" {
 		t.Fatalf("template: %s", u)
 	}
+	// a file from another repository: fetched from there, kept under its own path
+	g := File{Path: "tokenizer.json", From: &Origin{Repo: "pub/orig", Rev: "def456", Path: "compat/tokenizer.json"}}
+	if u := srcs[1].URL(m, g); u != "https://huggingface.co/pub/orig/resolve/def456/compat/tokenizer.json" {
+		t.Fatalf("hf, another repository: %s", u)
+	}
+	if u := tmpl[0].URL(m, g); u != "https://art.example/api/huggingfaceml/hf/models/pub/orig/resolve/def456/compat/tokenizer.json" {
+		t.Fatalf("template, another repository: %s", u)
+	}
+	if u := srcs[0].URL(m, g); !strings.HasSuffix(u, filepath.Join("models--pub--orig", "snapshots", "def456", "compat", "tokenizer.json")) {
+		t.Fatalf("hf cache, another repository: %s", u)
+	}
 	if none, err := Sources("none", nil); err != nil || len(none) != 0 {
 		t.Fatal("none")
 	}

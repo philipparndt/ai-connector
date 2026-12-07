@@ -19,7 +19,7 @@ type Chat struct {
 
 const gb = int64(1) << 30
 
-// The catalogue, small to large. All are Qwen3.5/3.6 (gated delta-net + attention layers), call tools well and
+// The catalogue, small to large. All are Qwen3.5/3.6/4 (gated delta-net + attention layers), call tools well and
 // answer in the language they are asked in; thinking is off (the answer comes at once).
 var (
 	Qwen35_4B = Chat{Short: "qwen3.5-4b", MinRAM: 0, About: "dense 4B, for Macs with 8–15 GB",
@@ -63,7 +63,28 @@ var (
 				{Path: "model-00003-of-00003.safetensors", Size: 5357087747, SHA256: "ac23bf70b1f239a040921d6f93770d74176fd435dbf44e42317053d06c68d702"},
 			}}}
 
-	Catalogue = []Chat{Qwen35_4B, Qwen35_9B, Qwen36_35BA3B, Qwen36_27B}
+	// Qwen4-35B-A3B: Mixture of Experts like the 3.6 (3B active), with Qwen4's sparse attention, hyper-connections, a
+	// 20B n-gram embedding and the multi-token-prediction head, which drafts the next token (about 1.5× faster
+	// answers). oQ's mixed precision (4-bit, the sensitive layers 6 and 8 bits). Its repository has the tokenizer as
+	// tiktoken only: tokenizer.json is the original's transformers-compatible one.
+	Qwen4_35BA3B = Chat{Short: "qwen4-35b-a3b", MinRAM: 64 * gb, About: "Qwen4, Mixture of Experts, 35B with 3B active and multi-token prediction: the strongest, for Macs with 64 GB or more",
+		Model: models.Model{Name: "Qwen4-35B-A3B (4-bit, MTP)", Repo: "mlx-community/Qwen4-35B-A3B-oQ4e-mtp", Rev: "1818a053e7a73515b84be7661dd628c4db7e375f",
+			Files: []models.File{
+				{Path: "config.json", Size: 220062, SHA256: "bdbe3b2d72d1a5b32b0b11a5a71ab9330631c150ce9cdf7b1cbd3731efed9066"},
+				{Path: "generation_config.json", Size: 201, SHA256: "fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc"},
+				{Path: "tokenizer.json", Size: 13305274, SHA256: "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
+					From: &models.Origin{Repo: "Qwen/Qwen4-35B-A3B", Rev: "849378c8db0d4537b7c6731738147378729d8920", Path: "tokenizer-compat/tokenizer.json"}},
+				{Path: "model.safetensors.index.json", Size: 351614, SHA256: "5ace46422784a7c05e4b43015ebf009035139efcc2fdd12793c74dfff4ece333"},
+				{Path: "model-00001-of-00007.safetensors", Size: 5000135784, SHA256: "d749c002f404a445dbd02fcdd0de66b3511291c625665106d76769b2c1ed881a"},
+				{Path: "model-00002-of-00007.safetensors", Size: 5000135846, SHA256: "9c2b2d23c48f885b2bb222a4fffdb5ccd239e52582b7fd2ec815a3d6c2d545ec"},
+				{Path: "model-00003-of-00007.safetensors", Size: 5014005763, SHA256: "f2421bff8b51bc3534f3bc0a86c598c66e9b809143d585ee43f5e416841ad8e5"},
+				{Path: "model-00004-of-00007.safetensors", Size: 5101663561, SHA256: "ecd5c9677b60256c2ca8b433c11c3f09fbc57a0a640b8ca438d70a52e5a62729"},
+				{Path: "model-00005-of-00007.safetensors", Size: 5133842457, SHA256: "398b835c63e2382fc350f63aa31cfd74da78064909a8f0e9187ea293cffae585"},
+				{Path: "model-00006-of-00007.safetensors", Size: 5133842480, SHA256: "cb1198bca2c9e9448fcef45f9d5b4efd3fc17fad81783276f65d007679830ed2"},
+				{Path: "model-00007-of-00007.safetensors", Size: 4831851600, SHA256: "112b8e4fa5933072b0fcf25ca287dfa83dac9af55f1905628c37a6da30bf64e8"},
+			}}}
+
+	Catalogue = []Chat{Qwen35_4B, Qwen35_9B, Qwen36_35BA3B, Qwen36_27B, Qwen4_35BA3B}
 )
 
 // Default is the catalogue model for a machine with mem bytes of memory: the largest whose MinRAM it has.

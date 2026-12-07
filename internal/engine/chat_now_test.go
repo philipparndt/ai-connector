@@ -27,3 +27,13 @@ func TestWithNow(t *testing.T) {
 		t.Fatalf("system prompt: %q", sys[0].Content)
 	}
 }
+
+// A caller's own agent gets the date only: its prompt stays the same all day (the prompt cache).
+func TestWithToday(t *testing.T) {
+	d1 := time.Date(2026, 10, 5, 10, 15, 0, 0, time.UTC)
+	a := withToday([]llm.Message{{Role: "system", Content: "Be brief."}, {Role: "user", Content: "hi"}}, d1)
+	b := withToday([]llm.Message{{Role: "system", Content: "Be brief."}, {Role: "user", Content: "hi"}}, d1.Add(3*time.Hour))
+	if a[0].Content != b[0].Content || !strings.Contains(a[0].Content, nowPrefix+"Monday, 5 October 2026 (") || strings.Contains(a[0].Content, "10:15") {
+		t.Fatalf("%q / %q", a[0].Content, b[0].Content)
+	}
+}
