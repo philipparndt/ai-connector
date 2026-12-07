@@ -79,6 +79,8 @@ type catalogModel struct {
 	Memory float64 `json:"memory,omitempty"`
 	Here   bool    `json:"here"`
 	Images bool    `json:"images,omitempty"` // a chat model that takes images
+	// Default: the chat model the worker answers with when none is named (its choice for its memory)
+	Default bool `json:"default,omitempty"`
 	// image and video models (vboard_generate.go): what they do besides text to image, their licence, their defaults
 	Tasks         []string       `json:"tasks,omitempty"`
 	NonCommercial bool           `json:"nonCommercial,omitempty"`

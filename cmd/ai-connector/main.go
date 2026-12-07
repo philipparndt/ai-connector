@@ -64,6 +64,8 @@ usage:
                                               --lan: other computers too, Bonjour and PIN linking (ai-connector local
                                               --help). ai-connector serve --standalone is the same.
   ai-connector ui [--print]                   the console of the ai-connector local that runs here, signed in
+  ai-connector claude [--model NAME] [--print-env] [claude args…]
+                                              Claude Code on the model of the ai-connector local that runs here
 
 worker: the hub URL and the token come from the flags, $MLXLAB_HUB and $MLXLAB_WORKER_TOKEN, or worker.json
         (written when --hub and a token (flag or MLXLAB_WORKER_TOKEN) are given). The token is the hub's MLXLAB_WORKER_TOKEN.
@@ -105,6 +107,8 @@ func run() error {
 		return localCommand(args)
 	case cmd == "ui":
 		return uiCommand(args)
+	case cmd == "claude":
+		return claudeCommand(args)
 	case cmd == "serve":
 		if rest, ok := standaloneArgs(args); ok { // serve --standalone: the hub with auth and /v1 (local.go)
 			return localCommand(rest)

@@ -28,3 +28,25 @@ func TestChooseOnlyWorkersThatListTheModel(t *testing.T) {
 		t.Error("an unknown model found no worker")
 	}
 }
+
+// The default chat model is the one a worker marks as its own default (its choice for its memory) when it has it,
+// else the first chat model a worker has; never Claude Code.
+func TestDefaultChat(t *testing.T) {
+	small := catalogModel{ID: "qwen3.5-4b", Kind: "chat", Backend: "mlx-go", Here: true}
+	big := catalogModel{ID: "qwen4-35b-a3b", Kind: "chat", Backend: "mlx-go", Here: true, Default: true}
+	claude := catalogModel{ID: "claude-code/sonnet", Kind: "chat", Backend: "claude-code", Here: true}
+	mac := &node{id: "mac", known: true, routes: true, models: []catalogModel{claude, small, big}}
+	if m, ok := defaultChat(fleetModels([]*node{mac})); !ok || m.ID != "qwen4-35b-a3b" {
+		t.Fatalf("default %q %v, want the worker's own", m.ID, ok)
+	}
+	// marked but not here (to be downloaded): the first one here
+	big.Here = false
+	mac.models = []catalogModel{claude, small, big}
+	if m, ok := defaultChat(fleetModels([]*node{mac})); !ok || m.ID != "qwen3.5-4b" {
+		t.Fatalf("default %q %v, want the first one here", m.ID, ok)
+	}
+	mac.models = []catalogModel{claude}
+	if _, ok := defaultChat(fleetModels([]*node{mac})); ok {
+		t.Fatal("Claude Code became the default")
+	}
+}

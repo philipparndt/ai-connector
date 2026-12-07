@@ -130,7 +130,7 @@ Limits: a request body of at most 64 MB (a chat's images come with it); at most 
 
 ### `GET /v1/models`
 
-`{"object":"list","data":[{"id","object":"model","created":0,"owned_by":"ai-connector","kind":"chat|embed|classify","workers":["Mac Studio",…],"images"?: true|false}]}` — the chat, embed and classify models of the connected workers (an empty list while none is connected). `images` (chat models only): the model takes images with the messages ("Images in chats" below).
+`{"object":"list","data":[{"id","object":"model","created":0,"owned_by":"ai-connector","kind":"chat|embed|classify","workers":["Mac Studio",…],"images"?: true|false}]}` — the chat, embed and classify models of the connected workers (an empty list while none is connected). `images` (chat models only): the model takes images with the messages ("Images in chats" below). `"default": true` marks the **default chat model**: the first chat model a connected worker has on disk that is not Claude Code (the one a vboard connector without a chosen model answers with; `ai-connector claude` starts Claude Code on it).
 
 ### `POST /v1/embeddings`
 
@@ -216,6 +216,60 @@ there, the tag kept in the text so the answer can refer to it.
   TestRuntimeImagesLive`).
 * **Claude Code**: see "Agents (Claude Code)", Images.
 * **vboard**: the connector advertises `images` per agent and passes them on ("How the vboard connector works").
+
+## Anthropic Messages API (client or device token)
+
+For Claude Code and the Anthropic SDKs (`ai-connector claude` starts Claude Code on it, README). The token goes as
+`x-api-key` (the SDKs' header) or `Authorization: Bearer`, the same client and device tokens as the OpenAI API. A
+request is translated into a chat completion's and runs the same way (a chat job in the worker's queue, the same
+models, placement, images, thinking, cancellation; `anthropic.go` → `openai.go`).
+
+### `POST /v1/messages`
+
+Request (Anthropic): `model` (required), `max_tokens`, `system` (a string or text blocks; `cache_control` ignored),
+`messages` (`user|assistant`; `content` a string or blocks: `text`, `image` (`source.type:"base64"` only; URLs →
+400), `tool_use`, `tool_result` (`content` a string or `text`/`image` blocks, `is_error`), `thinking` /
+`redacted_thinking` (earlier turns: dropped)), `tools` (`name`, `description`, `input_schema`; Anthropic's server
+tools such as `web_search_…` are left out), `tool_choice`, `temperature`, `top_p`, `top_k`, `stop_sequences`,
+`stream`, `thinking`. Other fields (`metadata`, `service_tier`, …) and other block types are ignored.
+
+* **`model`**: a catalogue id as in the OpenAI API. A name no worker knows that begins with `claude-` (Claude Code's
+  own: `claude-sonnet-4-5-…`, `claude-haiku-…`) is the **default chat model** (`GET /v1/models`, `"default"`), so
+  Claude Code's background calls (titles, the small fast model) run too; `claude-code/*` stays Claude Code. The
+  answer's `model` is the catalogue id it ran on.
+* **Translation**: the system blocks joined with a blank line; an assistant's `text` blocks become its content, its
+  `tool_use` blocks its `tool_calls` (`input` as the arguments); a user message's `tool_result` blocks become `tool`
+  messages (in their order, before the rest of the message), an error result's text begins with `Error:`; an image in
+  a tool result goes with the next user message (the result says so). `thinking: {"type":"enabled"|"adaptive"}` is
+  thinking on (`budget_tokens` is not used), else off. `tool_choice` `none` drops the tools, `{"type":"tool","name"}`
+  offers that tool alone, `auto`/`any` let the model choose (`any` is not enforced).
+* **Images** to a model without `images` are not refused here: each becomes `(an image, omitted: <model> does not
+  take images)` in the text (Claude Code reads screenshots with its tools; a 400 would end its turn).
+* **Stop sequences** are applied by the server: the answer ends before the first one (`stop_reason:"stop_sequence"`,
+  `stop_sequence`), the job is canceled, and its usage is what the worker counted so far (an estimate if it cannot be
+  asked).
+* `stream:false` → `{"id":"msg_<job id>","type":"message","role":"assistant","model","content":[…],"stop_reason":"end_turn|max_tokens|stop_sequence|tool_use","stop_sequence","usage":{"input_tokens","output_tokens"}}`.
+  `content`: a `thinking` block (`signature` empty) when the model thought, a `text` block (also an empty one when
+  nothing else came), then the `tool_use` blocks `{"id":"toolu_<job id>_<n>","name","input":{…}}` (ids unique across
+  the conversation; arguments that are no JSON object become `{}`). `max_tokens` when the answer used its whole
+  limit.
+* `stream:true` → Anthropic's SSE: `event: message_start` (usage `input_tokens` estimated, the worker counts only
+  later), per block `content_block_start`, `content_block_delta` (`thinking_delta`, `text_delta`, `input_json_delta`
+  with the whole input at once) and `content_block_stop`, then `message_delta` (`stop_reason`, `stop_sequence`,
+  `usage` with the worker's `input_tokens` and `output_tokens`) and `message_stop`. The stream opens at once; while the
+  job waits or runs, `: ping` comments (as the OpenAI stream). A failure after it opened is `event: error` with the
+  error object.
+* The client going away cancels the job.
+
+Errors: `{"type":"error","error":{"type","message"}}` — 400 `invalid_request_error`, 401 `authentication_error`, 403
+`permission_error`, 404 `not_found_error` (no worker lists the model), 413 `request_too_large`, 429
+`rate_limit_error`, 503 `overloaded_error` (no worker connected: Claude Code tries again), other statuses
+(409 no memory, 502 worker error) `api_error`. A path under `/v1/` that is no endpoint stays OpenAI-shaped.
+
+### `POST /v1/messages/count_tokens`
+
+The request as for `/v1/messages` → `{"input_tokens": n}`. **An estimate**: about 4 bytes of text a token, ~1000 an
+image (the workers count only when they run a job).
 
 ## Endpoints vboard's sidecar settings point at (client token)
 
@@ -1308,7 +1362,7 @@ model, which may not exist yet.
   (`laya-typed-decisions`, ≈ 2 GB together) are downloaded in the background on the first start when they are not
   on disk (the Hugging Face cache counts); `embed`/`model` arrive by handover when they are ready (the standalone
   worker tells its hub at once; with a server the connector notices a finished download on its next check, ≤ 30 s).
-* **Proposes, never downloads, the big ones:** the chat model by the worker's memory (≥ 64 GB: `qwen3.6-35b-a3b`;
+* **Proposes, never downloads, the big ones:** the chat model by the worker's memory (≥ 64 GB: `qwen4-35b-a3b`;
   ≥ 32 GB: `qwen3.5-9b`; less: `qwen3.5-4b`), and one model per generator kind (music by memory, sound, speech, image,
   the upscaler, the cutout model `birefnet`, video) — marked `recommended` in the model list (3); vboard asks.
 * **Claude Code by itself:** when `--agents` was never given (or cleared with `--agents=`) and `claude` is installed
