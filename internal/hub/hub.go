@@ -94,8 +94,9 @@ type Server struct {
 	connectors *connectors // connectors.go, vboard.go
 	invites    *invites
 	logins     *limiter
-	links      *links   // link.go
-	linkStarts *limiter // POST /api/link/start per IP
+	loginLinks loginLinks // sign-in links for a program on this computer (loginlink.go)
+	links      *links     // link.go
+	linkStarts *limiter   // POST /api/link/start per IP
 	// linkLookups: PIN lookups per device (a PIN is guessable)
 	linkLookups *limiter
 	fleet       *fleet
@@ -181,6 +182,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", healthz) // liveness/readiness for Kubernetes probes, no auth
 	mux.HandleFunc("GET /api/info", s.info)
 	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("POST /api/login/link", s.loginLink) // `ai-connector ui` (loginlink.go)
+	mux.HandleFunc("GET /login/{code}", s.useLoginLink)
 	mux.HandleFunc("POST /api/link/start", s.startLink) // an app asks for a client token (link.go)
 	mux.HandleFunc("POST /api/link/token", s.linkToken)
 	mux.HandleFunc("GET /pin", pinPage) // the short address the app shows, on every host name

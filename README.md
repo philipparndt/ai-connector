@@ -146,6 +146,7 @@ ai-connector local                       # this computer only: a free loopback p
 ai-connector local --lan                 # other computers too: port 8485, Bonjour, apps link with a PIN
 ai-connector local --lan --install       # start it at login with these flags (--uninstall)
 ai-connector local --print-token         # the apps' token, to type into an app on another computer
+ai-connector ui                          # its console in the browser, signed in (--print: just the link)
 ```
 
 Apps on this computer find the address and a client token in `<files>/local-ai.json` while it runs (docs/api.md,

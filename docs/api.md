@@ -30,6 +30,17 @@ person where it matters — its `claude-code/*` jobs run only on their workers, 
 (Claude Code)", Ownership). Tokens from before owners have none (their Claude Code jobs are refused with 403; make
 a new token).
 
+## A sign-in link for this computer (`ai-connector ui`)
+
+`ai-connector local` listens on a free port that changes with every start, and its console password is in a file.
+`ai-connector ui` finds both (`<files>/local-ai.json`, `<files>/local/console-password`) and opens the console signed
+in, through a link only a program on the same computer can get:
+
+| | |
+|---|---|
+| `POST /api/login/link` (no auth) | `{"password","device"?,"user"?}` → 200 `{"url":"/login/<code>"}`. Only straight from this computer: a loopback peer and no `X-Forwarded-For` / `X-Real-Ip` / `Forwarded` header, else 403 `{"error":"local"}`. A wrong password → 401 (slowed, rate-limited as `/api/login`); `user` as for `/api/login` (the standalone hub's owner wins) |
+| `GET /login/{code}` (no auth) | signs the browser in (a device, the session cookie) and redirects to `/console/` (303). A link works once and for a minute; else 410 |
+
 ## Linking an app (device flow)
 
 An app gets its own client token without anyone pasting it, in the manner of RFC 8628: it shows a PIN; a person
