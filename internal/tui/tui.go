@@ -15,10 +15,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textarea"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/philipparndt/ai-connector/internal/client"
 	"github.com/philipparndt/ai-connector/internal/engine"
@@ -27,22 +27,29 @@ import (
 	"github.com/philipparndt/ai-connector/internal/models"
 )
 
-var (
-	accent  = lipgloss.AdaptiveColor{Light: "#6b4dff", Dark: "#9b85ff"}
-	muted   = lipgloss.AdaptiveColor{Light: "#6c6c7a", Dark: "#8a8a99"}
-	okColor = lipgloss.AdaptiveColor{Light: "#1c9a5b", Dark: "#3fc684"}
-	bad     = lipgloss.AdaptiveColor{Light: "#d23b3b", Dark: "#ff6b6b"}
+// The styles, for a dark terminal until it tells its background (tea.BackgroundColorMsg: setStyles).
+var titleStyle, mutedStyle, okStyle, badStyle, userStyle, paneStyle, focusStyle, selStyle, kindStyle lipgloss.Style
+
+func init() { setStyles(true) }
+
+// setStyles makes the styles for a dark or a light background.
+func setStyles(dark bool) {
+	pick := lipgloss.LightDark(dark)
+	accent := pick(lipgloss.Color("#6b4dff"), lipgloss.Color("#9b85ff"))
+	muted := pick(lipgloss.Color("#6c6c7a"), lipgloss.Color("#8a8a99"))
+	okColor := pick(lipgloss.Color("#1c9a5b"), lipgloss.Color("#3fc684"))
+	bad := pick(lipgloss.Color("#d23b3b"), lipgloss.Color("#ff6b6b"))
 
 	titleStyle = lipgloss.NewStyle().Bold(true).Foreground(accent)
 	mutedStyle = lipgloss.NewStyle().Foreground(muted)
-	okStyle    = lipgloss.NewStyle().Foreground(okColor)
-	badStyle   = lipgloss.NewStyle().Foreground(bad)
-	userStyle  = lipgloss.NewStyle().Foreground(accent).Bold(true)
-	paneStyle  = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(muted).Padding(0, 1)
+	okStyle = lipgloss.NewStyle().Foreground(okColor)
+	badStyle = lipgloss.NewStyle().Foreground(bad)
+	userStyle = lipgloss.NewStyle().Foreground(accent).Bold(true)
+	paneStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(muted).Padding(0, 1)
 	focusStyle = paneStyle.BorderForeground(accent)
-	selStyle   = lipgloss.NewStyle().Foreground(accent).Bold(true)
-	kindStyle  = lipgloss.NewStyle().Foreground(muted).Bold(true)
-)
+	selStyle = lipgloss.NewStyle().Foreground(accent).Bold(true)
+	kindStyle = lipgloss.NewStyle().Foreground(muted).Bold(true)
+}
 
 type turn struct {
 	role, content string
@@ -105,7 +112,7 @@ func newModel(c *client.Client, hub bool) *model {
 	ta.SetHeight(3)
 	ta.CharLimit = 0
 	ta.KeyMap.InsertNewline.SetKeys("alt+enter", "ctrl+j")
-	return &model{c: c, hub: hub, input: ta, view: viewport.New(80, 20), chats: map[string][]turn{},
+	return &model{c: c, hub: hub, input: ta, view: viewport.New(viewport.WithWidth(80), viewport.WithHeight(20)), chats: map[string][]turn{},
 		jobs: map[string]*jobs.Job{}, example: map[engine.Kind]int{}, examples: engine.Examples, loaded: map[string]string{}}
 }
 
@@ -139,7 +146,7 @@ func run(c *client.Client, info *client.Info) error {
 	} else if !errors.Is(err, client.ErrOffline) {
 		mo.flash = err.Error()
 	}
-	_, err = tea.NewProgram(mo, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
+	_, err = tea.NewProgram(mo).Run() // the alternate screen and the mouse: View
 	return err
 }
 
@@ -246,7 +253,7 @@ func (mo *model) fetchJob(id string) tea.Cmd {
 func tick() tea.Cmd { return tea.Tick(time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
 
 func (mo *model) Init() tea.Cmd {
-	return tea.Batch(mo.waitUpdate(), mo.waitWorker(), mo.waitStream(), tick(), textarea.Blink)
+	return tea.Batch(mo.waitUpdate(), mo.waitWorker(), mo.waitStream(), tick(), textarea.Blink, tea.RequestBackgroundColor)
 }
 
 func (mo *model) cur() *engine.Model {
@@ -286,6 +293,10 @@ func (mo *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		mo.w, mo.h = msg.Width, msg.Height
 		mo.layout()
+	case tea.BackgroundColorMsg:
+		setStyles(msg.IsDark())
+		mo.input.SetStyles(textarea.DefaultStyles(msg.IsDark()))
+		mo.refresh()
 	case updateMsg:
 		cmds = append(cmds, mo.apply(jobs.Update(msg)), mo.waitUpdate())
 	case workerMsg:
@@ -321,7 +332,7 @@ func (mo *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		mo.refresh()
 		cmds = append(cmds, tick())
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		if cmd, done := mo.key(msg); done {
 			return mo, cmd
 		}
@@ -350,7 +361,7 @@ func describe(err error) string {
 }
 
 // key handles the keys of the app; done: the key is used up.
-func (mo *model) key(k tea.KeyMsg) (tea.Cmd, bool) {
+func (mo *model) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 	switch k.String() {
 	case "ctrl+c":
 		return tea.Quit, true
@@ -836,8 +847,8 @@ const listWidth = 40
 func (mo *model) layout() {
 	rw := max(20, mo.w-listWidth-6)
 	mo.input.SetWidth(rw)
-	mo.view.Width = rw
-	mo.view.Height = max(3, mo.h-mo.input.Height()-8)
+	mo.view.SetWidth(rw)
+	mo.view.SetHeight(max(3, mo.h-mo.input.Height()-8))
 	mo.refresh()
 }
 
@@ -849,7 +860,15 @@ func (mo *model) refresh() {
 	}
 }
 
-func (mo *model) View() string {
+func (mo *model) View() tea.View {
+	v := tea.NewView(mo.render())
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	return v
+}
+
+// render is the screen's content.
+func (mo *model) render() string {
 	if mo.w == 0 {
 		return "…"
 	}
@@ -871,8 +890,10 @@ func (mo *model) View() string {
 		ls, rs = focusStyle, paneStyle
 	}
 	bodyH := mo.h - 4
-	left := ls.Width(listWidth).Height(bodyH).Render(mo.listView(bodyH))
-	right := rs.Width(mo.view.Width + 2).Height(bodyH).Render(mo.rightView())
+	// a box's size includes its border (Lip Gloss v2)
+	bw, bh := paneStyle.GetHorizontalBorderSize(), paneStyle.GetVerticalBorderSize()
+	left := ls.Width(listWidth + bw).Height(bodyH + bh).Render(mo.listView(bodyH))
+	right := rs.Width(mo.view.Width() + 2 + bw).Height(bodyH + bh).Render(mo.rightView())
 	return lipgloss.JoinVertical(lipgloss.Left, head, lipgloss.JoinHorizontal(lipgloss.Top, left, right), mo.footer())
 }
 
@@ -949,10 +970,10 @@ func (mo *model) rightView() string {
 		if mo.hub && !mo.worker.Connected {
 			msg = "The Mac is offline: its models show up here when it connects to the hub."
 		}
-		return mutedStyle.Width(mo.view.Width).Render(msg)
+		return mutedStyle.Width(mo.view.Width()).Render(msg)
 	}
 	head := titleStyle.Render(md.Name) + "  " + mutedStyle.Render(md.Backend)
-	about := mutedStyle.Width(mo.view.Width).Render(md.About)
+	about := mutedStyle.Width(mo.view.Width()).Render(md.About)
 	return lipgloss.JoinVertical(lipgloss.Left, head, about, mo.view.View(), mo.input.View())
 }
 
@@ -1019,7 +1040,7 @@ func (mo *model) content() string {
 	if md == nil {
 		return ""
 	}
-	w := max(20, mo.view.Width)
+	w := max(20, mo.view.Width())
 	wrap := lipgloss.NewStyle().Width(w)
 	var b strings.Builder
 	switch md.Kind {
