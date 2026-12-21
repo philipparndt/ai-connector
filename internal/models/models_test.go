@@ -234,3 +234,43 @@ func TestPinned(t *testing.T) {
 		}
 	}
 }
+
+// The Hugging Face source reads the token for every request: a token saved while the process runs (the setup page)
+// is the one the next download sends, not the one there was when the store was made.
+func TestHuggingFaceTokenReadPerRequest(t *testing.T) {
+	t.Setenv("HF_TOKEN", "")
+	t.Setenv("HUGGING_FACE_HUB_TOKEN", "")
+	p := filepath.Join(t.TempDir(), "token")
+	t.Setenv("HF_TOKEN_PATH", p)
+	os.WriteFile(p, []byte("hf_old"), 0o600)
+
+	m, files := testModel()
+	srv := newServer(t, files, "/org/model/")
+	src := HuggingFace()
+	src.URL = func(m Model, f File) string { return srv.URL + "/org/model/" + f.Path }
+	st := &Store{Dir: t.TempDir(), Sources: []Source{src}}
+	if _, err := st.Ensure(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.headers[0].Get("Authorization"); got != "Bearer hf_old" {
+		t.Fatalf("first token %q", got)
+	}
+
+	os.WriteFile(p, []byte("hf_new\n"), 0o600) // saved while it runs
+	os.RemoveAll(st.Dir)
+	if _, err := st.Ensure(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.headers[len(srv.headers)-1].Get("Authorization"); got != "Bearer hf_new" {
+		t.Fatalf("token after saving another %q", got)
+	}
+
+	os.Remove(p) // no token: no header (public models)
+	os.RemoveAll(st.Dir)
+	if _, err := st.Ensure(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.headers[len(srv.headers)-1].Get("Authorization"); got != "" {
+		t.Fatalf("header without a token %q", got)
+	}
+}

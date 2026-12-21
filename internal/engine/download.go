@@ -663,7 +663,7 @@ func (d *Downloads) run(r *download) {
 		for _, hm := range files {
 			if _, err := s.Ensure(ctx, hm); err != nil {
 				if errors.Is(err, models.ErrGated) || strings.Contains(err.Error(), "HTTP 401") || strings.Contains(err.Error(), "HTTP 403") {
-					err = d.gated(ctx, m)
+					err = d.gated(ctx, m, err)
 				}
 				fail(err)
 				return
@@ -699,12 +699,22 @@ func (d *Downloads) run(r *download) {
 	})
 }
 
-// gated explains a refused download of a gated model: no token, or the licence not accepted.
-func (d *Downloads) gated(ctx context.Context, m *Model) error {
-	if d.Access(ctx, m, true) == NeedToken {
+// gated explains a download Hugging Face refused (cause: the refusal, HTTP 401/403): no token, or the licence not
+// accepted — as far as Hugging Face's access check says so. When the token has access (or the check gives no answer)
+// the refusal had another reason (a token the files were fetched with that is not the one saved now, a mirror, a
+// token scoped to other repositories): the person learns what was refused instead of being sent to accept a licence
+// they have, or that the model does not have.
+func (d *Downloads) gated(ctx context.Context, m *Model, cause error) error {
+	switch d.Access(ctx, m, true) {
+	case NeedToken:
 		return &needError{NeedToken, "", m.Name + " is gated on Hugging Face: a Hugging Face token is needed on this machine"}
+	case "needed":
+		return &needError{NeedLicence, RepoURL(m), m.Name + ": accept its licence on " + RepoURL(m) + ", then try again"}
+	case "granted":
+		return fmt.Errorf("%s: Hugging Face refused the download although this machine's token has access to %s: %w",
+			m.Name, RepoURL(m), cause)
 	}
-	return &needError{NeedLicence, RepoURL(m), m.Name + ": accept its licence on " + RepoURL(m) + ", then try again"}
+	return fmt.Errorf("%s: Hugging Face refused the download: %w", m.Name, cause)
 }
 
 // prepare makes the model's runtime (preparing): its Python environment, then its step of its own (building
@@ -814,7 +824,7 @@ func (d *Downloads) plan(ctx context.Context, m *Model) ([]models.Model, error) 
 
 func (d *Downloads) hubErr(ctx context.Context, m *Model, err error) error {
 	if errors.Is(err, models.ErrGated) {
-		return d.gated(ctx, m)
+		return d.gated(ctx, m, err)
 	}
 	return err
 }

@@ -384,3 +384,29 @@ func TestPlanAnySource(t *testing.T) {
 		t.Fatalf("%+v %v", plan, err)
 	}
 }
+
+// A refused download is a licence to accept only when Hugging Face's access check says so; with access (or no answer)
+// the refusal itself is told, not a licence the model may not even have.
+func TestDownloadsGatedExplainsTheRefusal(t *testing.T) {
+	access := map[string]int{"x/open": 200, "x/closed": 403, "x/odd": 500}
+	hfToken(t, "hf_abc", func(repo string) int { return access[repo] })
+	d := &Downloads{Catalog: &Catalog{}, Store: &models.Store{Dir: t.TempDir()}}
+	cause := errors.New("config.json of x/open could not be fetched (huggingface.co: HTTP 401)")
+	ctx := context.Background()
+
+	err := d.gated(ctx, &Model{ID: "open", Name: "Open", repo: "x/open"}, cause)
+	var n *needError
+	if errors.As(err, &n) || !errors.Is(err, cause) || !strings.Contains(err.Error(), "has access") {
+		t.Fatalf("access granted: %v", err)
+	}
+	if err := d.gated(ctx, &Model{ID: "odd", Name: "Odd", repo: "x/odd"}, cause); errors.As(err, &n) || !errors.Is(err, cause) {
+		t.Fatalf("no answer: %v", err)
+	}
+	if err := d.gated(ctx, &Model{ID: "closed", Name: "Closed", repo: "x/closed", Gated: true}, cause); !errors.As(err, &n) || n.need != NeedLicence {
+		t.Fatalf("licence not accepted: %v", err)
+	}
+	hfToken(t, "", nil)
+	if err := d.gated(ctx, &Model{ID: "closed", Name: "Closed", repo: "x/closed", Gated: true}, cause); !errors.As(err, &n) || n.need != NeedToken {
+		t.Fatalf("no token: %v", err)
+	}
+}
