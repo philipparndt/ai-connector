@@ -57,6 +57,13 @@ the native jobs API; chats become jobs in a worker's queue, embedding and classi
 are the catalogue ids (`GET /v1/models`); a Hugging Face name like `Qwen/Qwen3-Embedding-0.6B` works too. The whole
 contract: [docs/api.md](docs/api.md).
 
+A chat is kept like every job: in the job lists, the event streams and the worker's `history.json`. An application
+whose conversations must not be kept (a password manager) sends `"private": true` with the request: the content
+then goes to its caller only, is never written to disk and is gone when the job ends; the lists show a redacted
+entry while it runs. Only models that run on the worker itself take it (`"private": true` in `GET /v1/models`; never
+`claude-code/*`), and the answer confirms it with the header `X-AI-Connector-Private: 1` — docs/api.md, "Private
+jobs", also for what it does not cover (a local runtime's own logs, the model process's memory).
+
 ```bash
 curl https://ai.example.org/v1/chat/completions -H "Authorization: Bearer $AIC_TOKEN" -H 'Content-Type: application/json' \
   -d '{"model":"qwen3.6-35b-a3b","messages":[{"role":"user","content":"Explain MoE in two sentences."}]}'
@@ -279,7 +286,8 @@ the licence on their model page, then log in with `uvx hf auth login` or `export
 - **Memory:** jobs run one at a time, and only one large model (chat, image or video) stays loaded. Starting a job of
   another kind unloads the previous one. `u` in the TUI (or *Unload* in the web app) frees everything.
 
-Files live in `~/.config/mlxlab` (`$MLXLAB_HOME`): `outputs/` (images, videos, uploads), `history.json`, `models/`
+Files live in `~/.config/mlxlab` (`$MLXLAB_HOME`): `outputs/` (images, videos, uploads), `history.json` (the last 500
+jobs with what was asked and answered; mode 0600, the folder 0700 when ai-connector makes it), `models/`
 (the pinned Go models), `envs/`, and `lib/` (the unpacked MLX runtime). Hugging Face downloads go to the usual HF
 cache.
 

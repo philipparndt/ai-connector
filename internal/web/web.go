@@ -367,7 +367,8 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 		}
 		cancel()
 	}
-	writeJSON(w, map[string]any{"models": s.Jobs.Catalog.List(), "loaded": s.Jobs.Loaded(), "kinds": engine.Kinds,
+	// each with whether it takes private jobs and where it runs (engine.Privacy)
+	writeJSON(w, map[string]any{"models": engine.WithPrivacy(s.Jobs.Catalog.List()), "loaded": s.Jobs.Loaded(), "kinds": engine.Kinds,
 		"examples": engine.Examples})
 }
 
@@ -421,12 +422,66 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Audio = local
 	}
+	if req.Private {
+		s.submitPrivate(w, r, req)
+		return
+	}
 	j, err := s.Jobs.Submit(req)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, s.view(j))
+}
+
+// submitPrivate: POST /api/jobs with "private": true (docs/api.md "Private jobs"). The answer is the job's own
+// event stream — the only place its content goes: `data: {"jobId","job"}` at once and on every change of its state,
+// `{"jobId","event"}` for each of its events, in full and none dropped; it ends after the update that ends the job.
+// engine.PrivateHeader confirms it. The caller going away cancels the job: nobody else could read its answer.
+func (s *Server) submitPrivate(w http.ResponseWriter, r *http.Request, req engine.Request) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "no streaming", http.StatusInternalServerError)
+		return
+	}
+	j, feed, err := s.Jobs.SubmitPrivate(req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	defer func() {
+		feed.Close()
+		_ = s.Jobs.Cancel(j.ID) // still there: the caller went away
+	}()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set(engine.PrivateHeader, "1")
+	w.WriteHeader(http.StatusOK)
+	tick := time.NewTicker(15 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-tick.C:
+			fmt.Fprint(w, ": ping\n\n")
+			fl.Flush()
+		case <-feed.Ready():
+			us, ended := feed.Take()
+			for _, u := range us {
+				if u.Job != nil {
+					u.Job = s.view(u.Job)
+				}
+				b, _ := json.Marshal(u)
+				fmt.Fprintf(w, "data: %s\n\n", b)
+			}
+			fl.Flush()
+			if ended {
+				return
+			}
+		}
+	}
 }
 
 // local maps a /files/… URL to the file in the outputs directory.

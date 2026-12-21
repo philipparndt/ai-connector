@@ -60,6 +60,11 @@ type Request struct {
 	Client string `json:"client,omitempty"`
 	// ClientID is that application's id (set by the server too): a client sees and cancels only its own jobs.
 	ClientID string `json:"clientId,omitempty"`
+	// Private: a chat whose content (messages, tools, answer, tool calls, logs) goes to nobody but its caller and
+	// is never written to disk (docs/api.md "Private jobs"): not in the history, redacted in the job lists and the
+	// event streams, dropped from memory when it ends. Only for models that take it (Model.Private); the caller
+	// follows the job on the response of its submission (jobs.Manager.SubmitPrivate).
+	Private bool `json:"private,omitempty"`
 
 	// embed: the texts are compared with each other
 	Texts []string `json:"texts,omitempty"`

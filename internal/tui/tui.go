@@ -1143,6 +1143,9 @@ func (mo *model) jobView(j *jobs.Job, w int) string {
 	case engine.Classify:
 		title = r.Instructions
 	}
+	if j.Private { // its content is its caller's only (jobs/private.go)
+		title = mutedStyle.Render("private")
+	}
 	b.WriteString(fmt.Sprintf("%s  %s  %s\n", mutedStyle.Render(j.Created.Format("15:04:05")), lipgloss.NewStyle().Width(w-30).MaxHeight(2).Render(title), state))
 	if j.State == jobs.Running && j.Total > 0 {
 		b.WriteString("  " + bar(j.Step, j.Total, 30) + "\n")

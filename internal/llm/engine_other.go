@@ -32,6 +32,7 @@ func Available() error { return mlx.ErrUnsupported }
 func Load(string) (*Engine, error) { return nil, mlx.ErrUnsupported }
 
 func (e *Engine) Close()                     {}
+func (e *Engine) Forget()                    {}
 func (e *Engine) Memory() (active, peak int) { return 0, 0 }
 func (e *Engine) Defaults() Defaults         { return ModelDefaults(e.Cfg, GenerationConfig{}) }
 

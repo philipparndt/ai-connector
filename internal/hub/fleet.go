@@ -81,6 +81,10 @@ type catalogModel struct {
 	Images bool    `json:"images,omitempty"` // a chat model that takes images
 	// Default: the chat model the worker answers with when none is named (its choice for its memory)
 	Default bool `json:"default,omitempty"`
+	// Private: the worker takes private jobs for it (private.go); Location: "local" or "cloud" as the worker says
+	// ("" an older worker)
+	Private  bool   `json:"private,omitempty"`
+	Location string `json:"location,omitempty"`
 	// image and video models (vboard_generate.go): what they do besides text to image, their licence, their defaults
 	Tasks         []string       `json:"tasks,omitempty"`
 	NonCommercial bool           `json:"nonCommercial,omitempty"`
@@ -129,9 +133,11 @@ type node struct {
 	mu     sync.Mutex
 	known  bool // /api/info answered
 	routes bool // it understands the route header (an older mlxlab does not: it is served alone, unmapped)
-	specs  Specs
-	state  WorkerState
-	models []catalogModel
+	// private: it knows private jobs (its /api/info says so; an older worker would keep one like any job)
+	private bool
+	specs   Specs
+	state   WorkerState
+	models  []catalogModel
 }
 
 func (n *node) snapshot() (routes bool, sp Specs, st WorkerState, models []catalogModel) {
@@ -394,9 +400,10 @@ func (f *fleet) probe(ctx context.Context, n *node) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var info struct {
-		Routes bool        `json:"routes"`
-		Specs  Specs       `json:"specs"`
-		State  WorkerState `json:"state"`
+		Routes  bool        `json:"routes"`
+		Private bool        `json:"private"`
+		Specs   Specs       `json:"specs"`
+		State   WorkerState `json:"state"`
 	}
 	err := f.getJSON(ctx, n, "/api/info", &info)
 	var se *statusError
@@ -419,6 +426,7 @@ func (f *fleet) probe(ctx context.Context, n *node) error {
 	}
 	n.mu.Lock()
 	n.known, n.routes, n.specs, n.state = true, info.Routes, info.Specs, info.State
+	n.private = info.Routes && info.Private
 	if n.state.Loaded == nil {
 		n.state.Loaded = map[string]string{}
 	}
@@ -605,6 +613,7 @@ type jobFeed struct {
 	mu    sync.Mutex
 	key   []byte // `"jobId":"<id>"` once the job is known
 	q     [][]byte
+	own   bool // a private job's own stream (private.go): every event is the job's
 	early int  // events kept before the key
 	lost  bool // early events were dropped (the job's could be among them)
 	ready chan struct{}
@@ -625,6 +634,9 @@ func (f *fleet) followJob() *jobFeed {
 }
 
 func (j *jobFeed) close() {
+	if j.f == nil { // a private job's own stream (private.go)
+		return
+	}
 	j.f.mu.Lock()
 	delete(j.f.feeds, j.id)
 	j.f.mu.Unlock()
@@ -633,6 +645,8 @@ func (j *jobFeed) close() {
 func (j *jobFeed) push(data []byte) {
 	j.mu.Lock()
 	switch {
+	case j.own:
+		j.q = append(j.q, data)
 	case j.key == nil:
 		if j.early >= jobFeedEarly {
 			j.q, j.lost = j.q[1:], true

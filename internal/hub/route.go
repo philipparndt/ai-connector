@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -152,6 +153,11 @@ func jobRoute(id string) string {
 func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
 	routed, single := s.fleet.pick(r.Context())
 	if single != nil { // an older mlxlab alone: everything to it, as before
+		if r.Method == "POST" && r.URL.Path == "/api/jobs" && peekPrivate(r) {
+			// (but not a private job: it would keep it like any other)
+			refusePrivate(w, single.name+" does not know private jobs: update the worker")
+			return
+		}
 		s.forward(w, r, single)
 		return
 	}
@@ -839,6 +845,25 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, nodes []*node, p
 		req["clientId"], _ = json.Marshal(c.ID)
 	}
 	delete(req, "owner") // the server says whose a job is (agents.go)
+	// a private job (private.go) goes only to a worker that takes private jobs for its model; the worker answers
+	// with the job's stream for its caller, which passes through as it is
+	private := isPrivate(req["private"])
+	if private {
+		m, known := resolve(nodes, str("model"))
+		if !known && !isClaude(nodes, str("model")) {
+			refusePrivate(w, fmt.Sprintf("no connected worker has the model %q", str("model")))
+			return
+		}
+		if !known {
+			m.ID = strings.ToLower(strings.TrimSpace(str("model"))) // claude-code/…: refused by narrowPrivate
+		}
+		able, e := narrowPrivate(nodes, m)
+		if e != nil {
+			refusePrivate(w, e.message)
+			return
+		}
+		nodes = able
+	}
 	if isClaude(nodes, str("model")) {
 		s.submitClaude(w, r, nodes, req, pin) // only to the person's own worker
 		return
@@ -906,6 +931,11 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, nodes []*node, p
 			return
 		}
 		to = n
+	}
+
+	if private && !slices.Contains(nodes, to) {
+		refusePrivate(w, to.name+" does not take private jobs for this model")
+		return
 	}
 
 	// files on another Mac come along, files sent along (data: URLs) are uploaded to it

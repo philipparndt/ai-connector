@@ -130,7 +130,7 @@ Limits: a request body of at most 64 MB (a chat's images come with it); at most 
 
 ### `GET /v1/models`
 
-`{"object":"list","data":[{"id","object":"model","created":0,"owned_by":"ai-connector","kind":"chat|embed|classify","workers":["Mac Studio",…],"images"?: true|false}]}` — the chat, embed and classify models of the connected workers (an empty list while none is connected). `images` (chat models only): the model takes images with the messages ("Images in chats" below). `"default": true` marks the **default chat model**: the first chat model a connected worker has on disk that is not Claude Code (the one a vboard connector without a chosen model answers with; `ai-connector claude` starts Claude Code on it).
+`{"object":"list","data":[{"id","object":"model","created":0,"owned_by":"ai-connector","kind":"chat|embed|classify","workers":["Mac Studio",…],"private": true|false,"location"?: "local"|"cloud","images"?: true|false}]}` — the chat, embed and classify models of the connected workers (an empty list while none is connected). `private`: a private request for the model would be taken now, and `location`: where it runs ("Private jobs" below; a server from before private jobs has neither field). `images` (chat models only): the model takes images with the messages ("Images in chats" below). `"default": true` marks the **default chat model**: the first chat model a connected worker has on disk that is not Claude Code (the one a vboard connector without a chosen model answers with; `ai-connector claude` starts Claude Code on it).
 
 ### `POST /v1/embeddings`
 
@@ -148,7 +148,7 @@ Request (OpenAI): `model` (required), `messages` (`system|user|assistant|tool`; 
 assistant `tool_calls`, tool `tool_call_id`. Thinking is off unless asked: `reasoning_effort` other than `"none"`,
 or `"think": true`, or `"chat_template_kwargs":{"enable_thinking":true}`. For a `claude-code/*` model a
 `reasoning_effort` of `low`, `medium`, `high`, `xhigh` or `max` is Claude Code's effort level (the job's `effort`,
-"Agents (Claude Code)"). Other fields are ignored.
+"Agents (Claude Code)"). `"private": true` makes it a private job ("Private jobs" below). Other fields are ignored.
 
 It becomes a **chat job** in the chosen worker's queue (visible in the job lists, `"client":"<client name>"`). The
 model may call the given tools; the calls are returned, never run (`finish_reason:"tool_calls"`).
@@ -216,6 +216,113 @@ there, the tag kept in the text so the answer can refer to it.
   TestRuntimeImagesLive`).
 * **Claude Code**: see "Agents (Claude Code)", Images.
 * **vboard**: the connector advertises `images` per agent and passes them on ("How the vboard connector works").
+
+### Private jobs (`"private": true`)
+
+A chat job keeps what was asked and answered: in the worker's memory, in the job lists and event streams (every
+signed-in device sees every job) and in the worker's `history.json` (the last 500 jobs). An application whose
+conversations must not be kept — a password manager — marks its requests **private**: the field `"private": true`
+in the body of `POST /v1/chat/completions` and of `POST /api/jobs` (`engine.Request.Private`).
+
+**What it guarantees.** The job's *content* — its messages (tool results an application sends back among them), its
+tool definitions, the answer, the thinking, the tool calls, the status lines, logs and error texts of the run:
+
+* **is never written to disk by ai-connector**: not to `history.json`, not to the outputs, not to a session or resume
+  file, not to a log (on a private job's way the server and the worker log job ids, model and worker names only). A private job
+  is not in the history at all, not even redacted;
+* **goes to its caller only**: on the answer of the request that submitted it, and nowhere else. `GET /api/jobs`,
+  `GET /api/jobs/{id}`, `GET /api/jobs/{id}/events` and `GET /api/events` (the web app, the TUI, the iOS app, the
+  console, other clients — and the caller itself there) get a **redacted job**:
+  `{"id","model","name","kind":"chat","private":true,"state","status":"<the state>","created","started","finished",
+  "ahead"?,"worker","request":{"model","private":true,"client"?,"clientId"?},"stats"?:{"promptTokens","cachedTokens",
+  "tokens","maxTokens","tokensPerSecond","firstTokenSeconds"},"error"?: "a private job failed (its caller has the
+  reason)"}` — who runs which model, since when, and token counts. None of its events (`text`, `tool`, `status`,
+  `log`, `result`) is sent to anyone else; `GET /api/jobs/{id}/transcript`, star, title, folder and retry refuse it;
+* **is dropped from memory when the job ends**: the caller has the answer by then, the job leaves the lists (the
+  streams say so with `{"jobId"}`, as for a deleted job), its content is released, and the built-in chat engine
+  drops its prompt cache and its tokenizer's word cache (so a private chat's next round reads its whole conversation
+  again: slower than a kept chat's follow-up). Nothing of it survives
+  the job, or a restart. A queued private job is not run again after a restart either;
+* **crosses the server→worker tunnel** like every job (that hop is needed), and the worker treats it the same way.
+  The server keeps nothing of it: it passes the worker's answer on to the caller.
+
+**What it does not guarantee.** The model has to read the conversation: it is in the memory of the process that
+runs the model while the job runs (and may be in swap, or in a core dump, like any memory). For a model of a local
+runtime (`ollama/…`, `lmstudio/…`, llama.cpp, vLLM) ai-connector forwards the request to the runtime's API on the
+same computer and keeps nothing itself — but **what the runtime logs or caches is the runtime's business** (LM
+Studio's request logs, Ollama's debug log and its prompt cache, a vLLM started with request logging …): outside
+ai-connector's control. Released memory is not overwritten. The caller's own connection (TLS to the server, a
+reverse proxy in front of it and that proxy's logs) and whoever has the worker's user account or root are outside it
+too. A private job says nothing about *who* may ask: tokens work as before.
+
+**Which models take it** (`engine.Privacy`; the worker says so per model: `"private"` and `"location"` in its
+`GET /api/models`, and from there in `GET /v1/models` and the capabilities):
+
+| Model | `location` | `private` |
+|---|---|---|
+| built-in chat models (MLX, in the worker's process) | `local` | yes |
+| a local runtime's chat models (Ollama, LM Studio, llama.cpp, vLLM) at a loopback address | `local` | yes — with the caveat above about the runtime's own logs |
+| a runtime configured at another host (`MLXLAB_RUNTIMES=name=https://…`) | `cloud` | no: the conversation leaves the worker's computer |
+| `claude-code/*` | `cloud` | no: Claude Code keeps transcripts and sends the conversation to Anthropic |
+| chat models of another engine, embed/classify, image, video, music, speech … | `local` | no (not a chat job, or an engine the rule does not know; the other kinds write their results to files) |
+
+`location` is `"local"` when the model runs on the worker's own computer and `"cloud"` when the conversation leaves
+it (a third-party service, or any host that is not the worker itself). In `GET /v1/models`, `private` also needs a
+connected worker that *knows* private jobs: a worker announces that with `"private": true` in its `GET /api/info`
+(next to `"routes"`), and the server gives a private job to no worker that does not — an older worker ignores the
+field and would keep the job like any other. `location` is absent for a model only older workers list (except
+`claude-code/*`: `cloud`).
+
+**Refused, never run as a plain job.** A private request that cannot be honoured fails before anything reaches a
+queue:
+
+* `POST /v1/chat/completions`: `400 {"error":{"message":"…","type":"invalid_request_error","code":"private_unsupported"}}`
+  — a `claude-code/*` model; a model that does not take private jobs; no connected worker that has the model knows
+  private jobs ("… update the worker"); images in the messages (a job's images are kept as files); a worker that
+  refuses it. The other errors are as for every chat (404 `model_not_found`, 503/409 `no_worker`, 502
+  `worker_error`). `"private"` with a value that is not a boolean → 400.
+* `POST /api/jobs` through the server: `400 {"error":"private-unsupported","message":"…"}` for the same reasons (also
+  a single connected worker from before routes); on the worker itself a plain-text 400: the above, a `zone` (its
+  tools reach the web or write files), a `parent` (send the whole conversation), images, another kind than chat.
+  Fields a plain chat does not have (`title`, `folder`, …) are dropped.
+
+**The confirmation.** A server from before private jobs ignores the unknown field and runs a plain, kept job — so a
+caller must not rely on the field alone:
+
+1. *Before sending anything*: `GET /api/capabilities` has `"private": true` at the top (this server knows private
+   jobs) and `"private"` / `"location"` per model; `GET /v1/models` has `"private"` and `"location"` per model.
+   Absent means no.
+2. *On the answer*: the response header **`X-AI-Connector-Private: 1`**, on the JSON answer and on the event
+   stream, and `"private": true` in the JSON answer and in the first chunk of a stream (the one with
+   `delta.role`). A caller that asked for a private job and misses the header stops and discards the answer: its
+   request was run as a plain job. (On a stream the header goes out before the job is submitted: it says the request
+   is run as a private job *or fails* — a failure then comes as `data: {"error":…}`.) These answers also carry
+   `Cache-Control: no-store`.
+
+**How the answer comes.**
+
+* `POST /v1/chat/completions`: as always — the JSON answer, or the SSE chunks. `id` is the job's id; the job itself
+  cannot be read back (it is redacted while it runs and gone afterwards).
+* `POST /api/jobs`: the answer **is the job's event stream** (`text/event-stream`, not the job as JSON) — the only
+  place its content goes: `data: {"jobId","job"}` at once (queued) and at every change of its state,
+  `data: {"jobId","event","at"?}` for each of its events, in full and none dropped, `: ping` every 15 s; the stream
+  ends after the update that ends the job, whose `job` has the whole answer (`text`, `result.toolCalls`, `stats`,
+  `logs`, `error`). The jobs in this stream carry the request as a redacted job does (the caller has its messages).
+* **The caller going away cancels the job** (closing the connection of either endpoint; `POST /api/jobs/{id}/cancel`
+  works too): nobody else could read its answer.
+
+As built: the worker keeps a private job's feed for its caller apart from the shared event stream
+(`jobs.Manager.SubmitPrivate`, `jobs.Follow`); the server reads a private chat from the answer of its submission to
+the worker (`hub/private.go`), never from the workers' shared stream. `Manager.Submit` refuses a private request, so
+no other path (retry, the TUI, `ai-connector run`) can make a private job nobody follows. Not private: `POST
+/v1/messages` (Anthropic's API) and the connectors ignore the field — no confirmation, so a caller stops;
+`/v1/embeddings`, `/embed` and the classifiers run on the direct path, which keeps nothing in the history anyway but
+has no confirmation either.
+
+**Files.** Independent of private jobs, what holds conversations is the worker's user's only: `history.json` is
+written 0600 (a file from before is tightened when the worker starts), the config and state directories are made
+0700 (a directory that is already there keeps its mode — `chmod 700 ~/.config/mlxlab` once), a chat's images
+(`outputs/chat-images/`), a Claude Code turn's attachments and `prompts.json` 0600.
 
 ## Anthropic Messages API (client or device token)
 
@@ -307,6 +414,9 @@ The mlxlab job API, for applications too: `GET /api/models`, `POST /api/jobs`, `
 (see `docs/architecture.md`). A job submitted with a client token carries `"client":"<client name>"` and
 `"clientId":"<client id>"` (set by the server; what a caller sends for either is dropped).
 
+**Private jobs:** `POST /api/jobs` with `"private": true` answers with the job's own event stream instead of the job,
+and everyone else sees the job redacted — "Private jobs" above.
+
 **A client sees only its own jobs** (those with its `clientId`): `GET /api/jobs` lists them, `GET /api/events`
 streams their events only, and `GET`/`cancel` of another job answer 404 `{"error":"not found"}`. It reads only the
 files its jobs name (what they made, the images and audio they were given) — another `/files/…` answers 404. A device
@@ -355,7 +465,8 @@ An application sends its images along as `data:` URLs ("Files sent along" above)
 
 What the token can run now, so that an application knows what to offer without knowing the workers.
 
-`GET /api/capabilities` → `{"user":"<the person the token acts for, or \"\">","models":[<model>…]}`. A model is
+`GET /api/capabilities` → `{"user":"<the person the token acts for, or \"\">","models":[<model>…],"private":true}`
+(`private`: this server knows private jobs, "Private jobs" above; absent on a server from before them). A model is
 listed when a connected worker has it **on disk** (nothing is downloaded for it): any worker for most models, for
 Claude Code (`claude-code/*`) only the worker of `user` (the device's user, the client token's owner; "Agents
 (Claude Code)", Ownership). A model:
@@ -367,6 +478,8 @@ Claude Code (`claude-code/*`) only the worker of `user` (the device's user, the 
 
 * `workers`: where it would run, the one a job would go to now first (loaded, then idle, then the most memory).
 * `images`: a chat model that takes images.
+* `private` (omitted when false): a private job for it would be taken now; `location`: `"local"` or `"cloud"`
+  (omitted when no worker says) — "Private jobs" above.
 * `generator` (image, video, upscale, cutout, music, sound and speech models), by `kind`:
   * `image`: `multiple` (sides are rounded down to it), `max` (the longer side), `edit` (takes reference images),
     `textToImage: false` when it only edits, `default: {width, height}`;

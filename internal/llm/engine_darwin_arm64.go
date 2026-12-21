@@ -159,6 +159,24 @@ func (e *Engine) Close() {
 	e.work = nil
 }
 
+// Forget drops the prompt cache (the tokens of the last prompt and the state after them) and the tokenizer's
+// remembered words: after a private chat nothing of its conversation stays here.
+func (e *Engine) Forget() {
+	e.tok.Forget()
+	if e.work == nil {
+		return
+	}
+	_ = e.do(func() error {
+		if e.snap != nil {
+			e.snap.free()
+			e.snap = nil
+		}
+		clear(e.prompt)
+		e.prompt = nil
+		return nil
+	})
+}
+
 // Memory is MLX's active memory and its peak (bytes).
 func (e *Engine) Memory() (active, peak int) {
 	_ = e.do(func() error { active, peak = mlx.ActiveMemory(), mlx.PeakMemory(); return nil })

@@ -114,7 +114,7 @@ func (s *Store) change(f func([]string) []string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(s.Path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
 		return err
 	}
 	// atomic: a reader sees the old list or the new one, never half of it

@@ -160,6 +160,11 @@ func findModel(models []fleetModel, name string) (fleetModel, bool) {
 
 // place picks the worker for a model of a kind: one that lists it (preferring one that has it loaded, see choose).
 func (s *Server) place(ctx context.Context, name, kind string) (*node, catalogModel, *apiError) {
+	return s.placeAmong(ctx, name, kind, nil)
+}
+
+// placeAmong is place among the workers narrow leaves for the model (nil: all of them).
+func (s *Server) placeAmong(ctx context.Context, name, kind string, narrow func([]*node, catalogModel) ([]*node, *apiError)) (*node, catalogModel, *apiError) {
 	routed, _ := s.fleet.pick(ctx)
 	if len(routed) == 0 {
 		return nil, catalogModel{}, &apiError{http.StatusServiceUnavailable, "no_worker", "no worker is connected"}
@@ -175,7 +180,14 @@ func (s *Server) place(ctx context.Context, name, kind string) (*node, catalogMo
 	if m.Kind != kind {
 		return nil, m, badRequest("%s is a %s model, this endpoint takes a %s model", m.ID, m.Kind, kind)
 	}
-	n, ok := choose(routed, s.fleet.primary(routed), m, true, nil)
+	prim := s.fleet.primary(routed)
+	if narrow != nil {
+		var e *apiError
+		if routed, e = narrow(routed, m); e != nil {
+			return nil, m, e
+		}
+	}
+	n, ok := choose(routed, prim, m, true, nil)
 	if !ok {
 		return nil, m, &apiError{http.StatusConflict, "no_worker",
 			fmt.Sprintf("no connected worker has enough memory for %s (needs ~%d GB)", m.ID, int(math.Ceil(needGB(m))))}
@@ -287,7 +299,12 @@ func (s *Server) v1Models(w http.ResponseWriter, r *http.Request) {
 			names[i] = n.name
 		}
 		e := map[string]any{"id": m.ID, "object": "model", "created": 0, "owned_by": "ai-connector",
-			"kind": m.Kind, "workers": names}
+			"kind": m.Kind, "workers": names,
+			// whether a private request for it would be taken now (private.go), and where it runs
+			"private": len(privateNodes(m.workers, m.ID)) > 0}
+		if loc := locationOf(m.catalogModel); loc != "" {
+			e["location"] = loc
+		}
 		if m.Kind == "chat" {
 			e["images"] = m.Images
 			if m.ID == def.ID {

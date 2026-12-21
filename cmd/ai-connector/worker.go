@@ -140,7 +140,7 @@ const tokenHint = "no worker token: MLXLAB_WORKER_TOKEN=T mlxlab worker --hub UR
 	"(kept in worker.json) — the token comes from the web UI (Devices → Connect a Mac)"
 
 func saveWorker(file string, cfg workerConfig) error {
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return err
 	}
 	b, _ := json.MarshalIndent(cfg, "", "  ")
@@ -161,7 +161,7 @@ func workerLock(file string) string {
 // takeWorkerLock waits until no other worker with file runs and takes its lock (nil, nil: stopped while waiting).
 func takeWorkerLock(file string) (*os.File, error) {
 	path := workerLock(file)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

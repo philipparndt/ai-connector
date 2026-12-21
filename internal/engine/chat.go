@@ -100,6 +100,11 @@ func (b *ChatBackend) Run(ctx context.Context, m *Model, r Request, outDir strin
 	if err := b.load(ctx, m, emit); err != nil {
 		return err
 	}
+	if r.Private {
+		// nothing of a private chat stays in memory: not the prompt cache either (a private chat's next round
+		// reads its conversation again)
+		defer b.eng.Forget()
+	}
 	if r.Zone != "" {
 		return b.runAgent(ctx, r, outDir, emit)
 	}

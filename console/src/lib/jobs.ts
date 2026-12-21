@@ -31,6 +31,7 @@ export function applyUpdate(jobs: Record<string, Job>, u: Update): Record<string
 
 /** A job's short description: its title, the last user message of a chat, the prompt — or its id. */
 export function jobTitle(j: Job): string {
+  if (j.private) return j.name || j.model || j.id; // its content is its caller's only: the model is all there is
   const r = j.request;
   const last = r?.messages?.findLast((m) => m.Role === "user")?.Content;
   const t = (r?.title || last || r?.prompt || r?.text || j.name || "").replace(/\s+/g, " ").trim();

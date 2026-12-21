@@ -28,6 +28,7 @@ type chatRequest struct {
 	Model               string          `json:"model"`
 	Messages            []chatMessage   `json:"messages"`
 	Stream              bool            `json:"stream"`
+	Private             bool            `json:"private"` // a private job (private.go)
 	Temperature         *float64        `json:"temperature"`
 	TopP                *float64        `json:"top_p"`
 	PresencePenalty     *float64        `json:"presence_penalty"`
@@ -301,6 +302,9 @@ type chatRun struct {
 	images bool   // the model takes images
 	owner  string // whose job it is: set on a claude-code model's job (run), "" for the others
 	since  int64
+	// private: a private job (private.go) — submitted and followed on a stream of its own (own), never the fleet's
+	private bool
+	own     *privateStream
 }
 
 // start submits the job to the worker: its id and state ("queued", "running" …). The submission is not cut short
@@ -345,8 +349,11 @@ func (s *Server) submitChat(n *node, job map[string]any) (string, string, *apiEr
 	return j.ID, j.State, nil
 }
 
-// get asks the worker for the job.
+// get asks the worker for the job (a private job: as its own stream had it last).
 func (c *chatRun) get(ctx context.Context) (*chatJob, error) {
+	if c.own != nil {
+		return c.own.job()
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var j chatJob
@@ -392,12 +399,22 @@ func (c *chatRun) run(ctx context.Context, feed *jobFeed, job map[string]any, h 
 	if c.owner != "" {
 		job["owner"] = c.owner
 	}
-	id, state, e := c.s.startChat(ctx, c.n, job)
+	var id, state string
+	var e *apiError
+	if c.private {
+		// its content comes on the answer of its submission only: that stream is the feed
+		job["private"] = true
+		if c.own, id, state, e = c.s.startPrivate(c.n, job); e == nil {
+			defer c.own.close()
+			feed = c.own.feed
+		}
+	} else if id, state, e = c.s.startChat(ctx, c.n, job); e == nil {
+		feed.setJob(id)
+	}
 	if e != nil {
 		return nil, e
 	}
 	c.id = id
-	feed.setJob(id)
 	if h.started != nil {
 		h.started()
 	}
@@ -490,6 +507,11 @@ func (c *chatRun) follow(ctx context.Context, feed *jobFeed, state string, onTex
 			for _, data := range feed.take() {
 				if handle(data) {
 					return c.get(ctx)
+				}
+			}
+			if c.own != nil { // a private job's stream that broke: nothing more can come
+				if _, err := c.own.job(); err != nil {
+					return nil, err
 				}
 			}
 		case <-poll.C:
@@ -606,11 +628,20 @@ func (s *Server) v1Chat(w http.ResponseWriter, r *http.Request) {
 		badRequest("model is missing").openAI(w)
 		return
 	}
-	if _, e := req.job(""); e != nil { // a bad request is told before a worker is looked for
+	if j, e := req.job(""); e != nil { // a bad request is told before a worker is looked for
 		e.openAI(w)
 		return
+	} else if req.Private && jobHasImages(j) {
+		privateRefusal("a private request takes no images (they would be kept as files on the worker)").openAI(w)
+		return
 	}
-	run, e := s.placeChat(r.Context(), req.Model, chatFor{userOf(r), viaOf(r)})
+	var run *chatRun
+	var e *apiError
+	if req.Private {
+		run, e = s.placePrivate(r.Context(), req.Model)
+	} else {
+		run, e = s.placeChat(r.Context(), req.Model, chatFor{userOf(r), viaOf(r)})
+	}
 	if e != nil {
 		e.openAI(w)
 		return
@@ -623,8 +654,11 @@ func (s *Server) v1Chat(w http.ResponseWriter, r *http.Request) {
 	if c, ok := clientOf(r); ok {
 		job["client"], job["clientId"] = c.Name, c.ID
 	}
-	feed := s.fleet.followJob() // before the job exists: none of its events is missed
-	defer feed.close()
+	var feed *jobFeed
+	if !run.private { // (a private job is followed on its own stream, run)
+		feed = s.fleet.followJob() // before the job exists: none of its events is missed
+		defer feed.close()
+	}
 	if req.Stream {
 		run.stream(w, r, feed, job, req.maxTokens())
 		return
@@ -663,11 +697,17 @@ func (s *Server) v1Chat(w http.ResponseWriter, r *http.Request) {
 			msg["content"] = nil
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"id": run.id, "object": "chat.completion", "created": run.since, "model": run.model,
 		"choices": []map[string]any{{"index": 0, "message": msg, "finish_reason": j.finishReason(req.maxTokens())}},
 		"usage":   j.usage(),
-	})
+	}
+	if run.private { // the confirmation: a server that does not know private requests sends neither
+		w.Header().Set(privateHeader, "1")
+		w.Header().Set("Cache-Control", "no-store")
+		out["private"] = true
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // stream answers as server-sent events, chunk by chunk.
@@ -678,6 +718,10 @@ func (c *chatRun) stream(w http.ResponseWriter, r *http.Request, feed *jobFeed, 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
+	if c.private { // the confirmation (also in the first chunk): the request is run as a private job, or fails
+		w.Header().Set(privateHeader, "1")
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	flush := func() {
 		if fl != nil {
 			fl.Flush()
@@ -708,8 +752,14 @@ func (c *chatRun) stream(w http.ResponseWriter, r *http.Request, feed *jobFeed, 
 		}
 	}}
 	j, e := c.run(r.Context(), feed, job, chatHooks{
-		started: func() { send(chunk(map[string]any{"role": "assistant", "content": ""}, nil)) },
-		text:    sp.write,
+		started: func() {
+			first := chunk(map[string]any{"role": "assistant", "content": ""}, nil)
+			if c.private {
+				first["private"] = true
+			}
+			send(first)
+		},
+		text: sp.write,
 		tick: func(string) {
 			io.WriteString(w, ": ping\n\n") // while it waits in the queue or loads its model
 			flush()

@@ -38,6 +38,7 @@ test("canCancel, jobTitle, queueStats", () => {
   assert.ok(!canCancel(job("a", "done", "")));
   assert.equal(jobTitle(job("a", "done", "", { request: { messages: [{ Role: "user", Content: "first" }, { Role: "assistant", Content: "x" }, { Role: "user", Content: " hi\n there " }] } })), "hi there");
   assert.equal(jobTitle(job("a", "done", "")), "a");
+  assert.equal(jobTitle(job("a", "running", "", { private: true, name: "Qwen", request: { messages: [{ Role: "user", Content: "secret" }] } })), "Qwen");
   assert.equal(jobTitle(job("a", "done", "", { request: { prompt: "x".repeat(200) } })).length, 120);
   assert.deepEqual(queueStats([job("a", "running", ""), job("b", "queued", ""), job("c", "queued", ""), job("d", "failed", "")]), { running: 1, queued: 2, failed: 1, done: 0 });
 });

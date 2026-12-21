@@ -33,11 +33,13 @@ const (
 
 // Job is one request and what came of it.
 type Job struct {
-	ID       string         `json:"id"`
-	Model    string         `json:"model"`
-	Name     string         `json:"name"`
-	Kind     engine.Kind    `json:"kind"`
-	Request  engine.Request `json:"request"`
+	ID      string         `json:"id"`
+	Model   string         `json:"model"`
+	Name    string         `json:"name"`
+	Kind    engine.Kind    `json:"kind"`
+	Request engine.Request `json:"request"`
+	// Private: a private job (Request.Private, private.go) — everyone but its caller sees it redacted
+	Private  bool           `json:"private,omitempty"`
 	State    State          `json:"state"`
 	Created  time.Time      `json:"created"`
 	Started  time.Time      `json:"started,omitzero"`
@@ -145,6 +147,8 @@ type Manager struct {
 	next  int
 	seq   int
 	gates map[string]*agent.Gate // the running job's: where approvals of its tool calls go
+	// follows: the private jobs' feeds for their callers (private.go)
+	follows map[string]*Follow
 
 	saving         sync.Mutex
 	snaps, written int  // history snapshots taken (under mu), the newest written (under saving)
@@ -160,10 +164,11 @@ const maxLogs = 400
 // New makes a manager and starts its worker.
 func New(cat *engine.Catalog, backends []engine.Backend, dir string) *Manager {
 	m := &Manager{Catalog: cat, Backends: map[string]engine.Backend{}, Dir: dir, queue: make(chan *Job, 1024), subs: map[int]chan Update{},
-		gates: map[string]*agent.Gate{}}
+		gates: map[string]*agent.Gate{}, follows: map[string]*Follow{}}
 	for _, b := range backends {
 		m.Backends[b.Name()] = b
 	}
+	m.tighten()
 	for _, j := range m.load() {
 		m.dispatch(j)
 	}
@@ -176,6 +181,14 @@ func (m *Manager) OutDir() string { return filepath.Join(m.Dir, "outputs") }
 
 // Submit queues a request.
 func (m *Manager) Submit(r engine.Request) (*Job, error) {
+	if r.Private {
+		return nil, ErrPrivate
+	}
+	return m.submit(r, nil)
+}
+
+// submit queues a request; follow: the feed of a private job's caller (SubmitPrivate).
+func (m *Manager) submit(r engine.Request, follow *Follow) (*Job, error) {
 	md := m.Catalog.Find(r.Model)
 	if md == nil {
 		return nil, fmt.Errorf("no model %q", r.Model)
@@ -184,6 +197,11 @@ func (m *Manager) Submit(r engine.Request) (*Job, error) {
 		return nil, fmt.Errorf("%s: backend %s is not available", md.ID, md.Backend)
 	}
 	r.Model = md.ID
+	if r.Private {
+		if err := checkPrivate(md, &r); err != nil {
+			return nil, err
+		}
+	}
 	r.Folder = CleanFolder(r.Folder)
 	// a model's params (a generic runtime's): checked before the job is queued, the defaults filled in
 	if len(r.Params) > 0 || len(md.Params) > 0 {
@@ -214,9 +232,12 @@ func (m *Manager) Submit(r engine.Request) (*Job, error) {
 		return nil, err
 	}
 	m.mu.Lock()
-	j := &Job{ID: id, Model: md.ID, Name: md.Name, Kind: md.Kind,
+	j := &Job{ID: id, Model: md.ID, Name: md.Name, Kind: md.Kind, Private: r.Private,
 		Request: r, State: Queued, Created: time.Now(), Status: "queued"}
 	m.jobs = append(m.jobs, j)
+	if follow != nil {
+		m.follows[id] = follow
+	}
 	snap := j.clone()
 	m.mu.Unlock()
 	m.publish(Update{JobID: j.ID, Job: snap})
@@ -250,7 +271,7 @@ func (m *Manager) checkZone(kind engine.Kind, r *engine.Request) error {
 	if r.Parent != "" {
 		p := m.find(r.Parent)
 		switch {
-		case p != nil:
+		case p != nil && !p.Private: // a private chat is nobody's parent: it is gone when it ends
 			parent = &agent.Parent{Zone: agent.Zone(p.Request.Zone), Messages: ResultMessages(p)}
 		case r.Zone != "" || hasToolTurns(r.Messages):
 			return errors.New("the chat this turn continues is gone: start a new one")
@@ -394,9 +415,11 @@ func (m *Manager) Cancel(id string) error {
 		m.mu.Unlock()
 		return errors.New("no such job")
 	}
+	over := false // a queued private job ends here (a running one in the loop)
 	switch j.State {
 	case Queued:
 		j.State, j.Status, j.Finished = Canceled, "canceled", time.Now()
+		over = j.Private
 	case Running:
 		if j.cancel != nil {
 			j.cancel()
@@ -405,6 +428,9 @@ func (m *Manager) Cancel(id string) error {
 	snap := j.clone()
 	m.mu.Unlock()
 	m.publish(Update{JobID: id, Job: snap})
+	if over {
+		m.endPrivate(j)
+	}
 	return nil
 }
 
@@ -439,7 +465,7 @@ func (m *Manager) Retry(id string) (*Job, error) {
 func (m *Manager) Star(id string, on bool) (*Job, error) {
 	m.mu.Lock()
 	j := m.find(id)
-	if j == nil {
+	if j == nil || j.Private { // a private job is not kept: nothing to mark or name
 		m.mu.Unlock()
 		return nil, errors.New("no such job")
 	}
@@ -455,7 +481,7 @@ func (m *Manager) Star(id string, on bool) (*Job, error) {
 func (m *Manager) SetCover(id, file string) (*Job, error) {
 	m.mu.Lock()
 	j := m.find(id)
-	if j == nil {
+	if j == nil || j.Private { // a private job is not kept: nothing to mark or name
 		m.mu.Unlock()
 		return nil, errors.New("no such job")
 	}
@@ -475,7 +501,7 @@ func (m *Manager) Rename(id, title string) (*Job, error) {
 	}
 	m.mu.Lock()
 	j := m.find(id)
-	if j == nil {
+	if j == nil || j.Private { // a private job is not kept: nothing to mark or name
 		m.mu.Unlock()
 		return nil, errors.New("no such job")
 	}
@@ -502,7 +528,7 @@ func CleanFolder(f string) string {
 func (m *Manager) Move(id, folder string) ([]*Job, error) {
 	folder = CleanFolder(folder)
 	m.mu.Lock()
-	if m.find(id) == nil {
+	if j := m.find(id); j == nil || j.Private {
 		m.mu.Unlock()
 		return nil, errors.New("no such job")
 	}
@@ -652,7 +678,7 @@ func (m *Manager) Jobs() []*Job {
 	defer m.mu.Unlock()
 	out := make([]*Job, len(m.jobs))
 	for i, j := range m.jobs {
-		out[i] = j.clone()
+		out[i] = j.clone().shown()
 	}
 	return out
 }
@@ -670,7 +696,7 @@ func (m *Manager) Job(id string) (*Job, bool) {
 		n := m.aheadLocked(j)
 		c.Ahead = &n
 	}
-	return c, true
+	return c.shown(), true
 }
 
 // aheadLocked counts the jobs of the queue before j: those queued before it, and the one running in the queue.
@@ -716,6 +742,12 @@ func (m *Manager) Subscribe() (<-chan Update, func()) {
 func (m *Manager) publish(u Update) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if u.Job != nil && u.Job.Private { // in full to its caller only, redacted to the subscribers (private.go)
+		if f := m.follows[u.JobID]; f != nil {
+			f.push(Update{JobID: u.JobID, Job: u.Job.forCaller()})
+		}
+		u.Job = u.Job.redacted()
+	}
 	for _, ch := range m.subs {
 		select {
 		case ch <- u:
@@ -903,6 +935,9 @@ func (m *Manager) loop(queue <-chan *Job, beside bool) {
 		if coverOf != nil {
 			m.publish(Update{JobID: coverOf.ID, Job: coverOf})
 		}
+		if j.Private {
+			m.endPrivate(j)
+		}
 	}
 }
 
@@ -958,7 +993,14 @@ func (m *Manager) event(j *Job, ev engine.Event) {
 			j.Tools = append(j.Tools, ev.Data)
 		}
 	}
+	follow := m.follows[j.ID]
 	m.mu.Unlock()
+	if j.Private { // its events are its caller's only (private.go)
+		if follow != nil {
+			follow.push(Update{JobID: j.ID, Event: &ev, At: at})
+		}
+		return
+	}
 	m.publish(Update{JobID: j.ID, Event: &ev, At: at})
 }
 
@@ -970,7 +1012,7 @@ func (m *Manager) save() {
 	snap := m.snaps
 	var done []*Job // and the queued ones: they run after a restart
 	for _, j := range m.jobs {
-		if j.State != Running {
+		if j.State != Running && !j.Private { // a private job is never written to disk (private.go)
 			done = append(done, j.clone())
 		}
 	}
@@ -989,9 +1031,11 @@ func (m *Manager) save() {
 	if snap < m.written {
 		return
 	}
-	_ = os.MkdirAll(m.Dir, 0o755)
+	// the user's only: the history holds what was asked and answered
+	_ = os.MkdirAll(m.Dir, 0o700)
 	tmp := m.historyPath() + ".tmp"
-	if os.WriteFile(tmp, b, 0o644) == nil {
+	_ = os.Remove(tmp) // WriteFile keeps the mode of a file that is there
+	if os.WriteFile(tmp, b, 0o600) == nil {
 		_ = os.Rename(tmp, m.historyPath())
 		m.written = snap
 	}
@@ -1009,7 +1053,7 @@ func (m *Manager) load() []*Job {
 	}
 	var queued []*Job
 	for _, j := range js {
-		if strings.TrimSpace(j.ID) == "" {
+		if strings.TrimSpace(j.ID) == "" || j.Private || j.Request.Private { // (a private job is never there)
 			continue
 		}
 		switch j.State {

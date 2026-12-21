@@ -43,6 +43,11 @@ type Model struct {
 	// Images: a chat model that takes images with the messages (llm.Message.Images): Claude Code, and the models a
 	// local runtime says can see (LM Studio type "vlm", Ollama capability "vision"). The built-in MLX chat cannot.
 	Images bool `json:"images,omitempty"`
+	// Private: a chat model that takes private jobs (Request.Private); Location: "local" when it runs on this
+	// machine, "cloud" when the conversation leaves it (Claude Code, a runtime at another host). Both are set
+	// where the models are listed (WithPrivacy), from Privacy.
+	Private  bool   `json:"private,omitempty"`
+	Location string `json:"location,omitempty"`
 	// Default: the chat model this machine answers with when none is named (llm.Finder.Resolve: the catalogue's
 	// model for its memory if it is here, else the largest one here) — the hub's default chat model
 	Default bool `json:"default,omitempty"`
