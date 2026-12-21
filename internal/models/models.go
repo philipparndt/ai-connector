@@ -93,15 +93,15 @@ type Source struct {
 	Name   string
 	URL    func(m Model, f File) string
 	Header http.Header
+	// Token, when set, gives the bearer token for each request, read when the request is made: a token saved while
+	// the process runs (the setup page, `hf auth login`) is used from the next request on.
+	Token func() string
 }
 
-// HuggingFace is the public source.
+// HuggingFace is the public source. The token (gated models; higher rate limits) is read for every request, not
+// once: a store lives as long as the process, and a token kept from its start goes stale when another is saved.
 func HuggingFace() Source {
-	h := http.Header{}
-	if tok := HFToken(); tok != "" {
-		h.Set("Authorization", "Bearer "+tok) // gated models; higher rate limits
-	}
-	return Source{Name: "huggingface.co", Header: h, URL: func(m Model, f File) string {
+	return Source{Name: "huggingface.co", Token: HFToken, URL: func(m Model, f File) string {
 		repo, rev, p := f.origin(m)
 		return "https://huggingface.co/" + repo + "/resolve/" + rev + "/" + escapePath(p)
 	}}
@@ -387,6 +387,11 @@ func open(ctx context.Context, client *http.Client, src Source, u string, from i
 	}
 	for k, v := range src.Header {
 		req.Header[k] = v
+	}
+	if src.Token != nil {
+		if t := src.Token(); t != "" {
+			req.Header.Set("Authorization", "Bearer "+t)
+		}
 	}
 	if from > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
