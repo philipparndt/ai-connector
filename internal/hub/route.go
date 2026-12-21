@@ -845,6 +845,10 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, nodes []*node, p
 		req["clientId"], _ = json.Marshal(c.ID)
 	}
 	delete(req, "owner") // the server says whose a job is (agents.go)
+	// private sessions go through /v1/chat/completions (private_sessions.go): the hub names a session's id on its
+	// worker, never the caller
+	delete(req, "privateSession")
+	delete(req, "privateSessionIdle")
 	// a private job (private.go) goes only to a worker that takes private jobs for its model; the worker answers
 	// with the job's stream for its caller, which passes through as it is
 	private := isPrivate(req["private"])

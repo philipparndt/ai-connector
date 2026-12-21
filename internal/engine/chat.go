@@ -101,9 +101,12 @@ func (b *ChatBackend) Run(ctx context.Context, m *Model, r Request, outDir strin
 		return err
 	}
 	if r.Private {
-		// nothing of a private chat stays in memory: not the prompt cache either (a private chat's next round
-		// reads its conversation again)
-		defer b.eng.Forget()
+		// nothing of a private chat stays in memory: not the tokenizer's words, and the prompt cache only as its
+		// session's own (chatOptions: none without a session; SessionStats says whether this round continues it)
+		defer b.eng.ForgetWords()
+		if r.PrivateSession != "" {
+			emit(SessionStats(b.eng.HasCache(cacheKey(r))))
+		}
 	}
 	if r.Zone != "" {
 		return b.runAgent(ctx, r, outDir, emit)
@@ -180,6 +183,7 @@ func (b *ChatBackend) complete(ctx context.Context, system, user string) (string
 // … endless repetitions"), so an unset field takes the model's recommendation, not a fixed number.
 func chatOptions(d llm.Defaults, r Request) llm.Options {
 	o := d.For(r.Think)
+	o.Cache = cacheKey(r)
 	if r.Temperature > 0 {
 		o.Temperature = r.Temperature
 	}
@@ -199,6 +203,28 @@ func chatOptions(d llm.Defaults, r Request) llm.Options {
 		o.MaxTokens = r.MaxTokens
 	}
 	return o
+}
+
+// cacheKey is the prompt cache a chat reads and keeps (llm.Options.Cache): the shared one for a plain chat, a private
+// session's own for a private chat of a session, none for another private chat.
+func cacheKey(r Request) string {
+	switch {
+	case !r.Private:
+		return llm.CacheShared
+	case r.PrivateSession != "":
+		return llm.SessionCache(r.PrivateSession)
+	}
+	return llm.CacheNone
+}
+
+// ForgetSession drops a private session's prompt cache (SessionCacher). It waits for a job that runs: a round of
+// the session that runs keeps its cache, which goes then.
+func (b *ChatBackend) ForgetSession(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.eng != nil {
+		b.eng.ForgetCache(llm.SessionCache(id))
+	}
 }
 
 // engineGen is the loaded model as the agent's generator; it adds up the rounds' statistics (the prompt and speed

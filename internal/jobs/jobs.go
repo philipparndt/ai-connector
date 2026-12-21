@@ -149,6 +149,8 @@ type Manager struct {
 	gates map[string]*agent.Gate // the running job's: where approvals of its tool calls go
 	// follows: the private jobs' feeds for their callers (private.go)
 	follows map[string]*Follow
+	// sessions: the private sessions (sessions.go)
+	sessions sessions
 
 	saving         sync.Mutex
 	snaps, written int  // history snapshots taken (under mu), the newest written (under saving)
@@ -168,6 +170,7 @@ func New(cat *engine.Catalog, backends []engine.Backend, dir string) *Manager {
 	for _, b := range backends {
 		m.Backends[b.Name()] = b
 	}
+	m.sessions.forget = m.forgetSession
 	m.tighten()
 	for _, j := range m.load() {
 		m.dispatch(j)
@@ -201,6 +204,8 @@ func (m *Manager) submit(r engine.Request, follow *Follow) (*Job, error) {
 		if err := checkPrivate(md, &r); err != nil {
 			return nil, err
 		}
+	} else if r.PrivateSession != "" {
+		return nil, errors.New("a private session takes private jobs only (\"private\": true)")
 	}
 	r.Folder = CleanFolder(r.Folder)
 	// a model's params (a generic runtime's): checked before the job is queued, the defaults filled in
@@ -230,6 +235,11 @@ func (m *Manager) submit(r engine.Request, follow *Follow) (*Job, error) {
 	// the images go into files (not the history) before the job exists
 	if err := m.storeImages(id, &r); err != nil {
 		return nil, err
+	}
+	if r.PrivateSession != "" { // a round of a private session (sessions.go): its job's end finishes it (endPrivate)
+		if err := m.sessions.begin(r.PrivateSession, r.ClientID, SessionIdle(r.PrivateSessionIdle)); err != nil {
+			return nil, err
+		}
 	}
 	m.mu.Lock()
 	j := &Job{ID: id, Model: md.ID, Name: md.Name, Kind: md.Kind, Private: r.Private,

@@ -24,6 +24,10 @@ type capabilities struct {
 	// Private: this server knows private jobs ("private": true on a chat request, private.go); which models take
 	// one says each model
 	Private bool `json:"private"`
+	// PrivateSessions: a private chat may name a private session (private_sessions.go), whose prompt cache its
+	// worker keeps between rounds; PrivateSessionIdle: how long one may rest (seconds) before it ends
+	PrivateSessions    bool `json:"privateSessions"`
+	PrivateSessionIdle int  `json:"privateSessionIdleSeconds"`
 }
 
 type capModel struct {
@@ -50,7 +54,8 @@ type capWorker struct {
 
 // capabilitiesOf is what the request's token can run on the routed workers now.
 func (s *Server) capabilitiesOf(r *http.Request, routed []*node) capabilities {
-	out := capabilities{User: userOf(r), Models: []capModel{}, Private: true}
+	out := capabilities{User: userOf(r), Models: []capModel{}, Private: true,
+		PrivateSessions: true, PrivateSessionIdle: int(s.idleFor(0).Seconds())}
 	var claude *node // the person's worker for Claude Code (nil: none connected, or no person)
 	if out.User != "" && len(routed) > 0 {
 		claude, _ = s.claudeNode(out.User, routed, "", viaOf(r))

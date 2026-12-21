@@ -100,6 +100,26 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, s.view(j))
 	})
 	mux.HandleFunc("POST /api/jobs", s.submit)
+	// private sessions (docs/api.md "Private sessions", jobs/sessions.go): the id is the session's only key
+	mux.HandleFunc("POST /api/private-sessions", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ClientID    string `json:"clientId"`
+			IdleSeconds int    `json:"idleSeconds"`
+		}
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil && err != io.EOF {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		idle := jobs.SessionIdle(req.IdleSeconds)
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, map[string]any{"id": s.Jobs.OpenSession(req.ClientID, idle), "idleSeconds": int(idle.Seconds())})
+	})
+	mux.HandleFunc("DELETE /api/private-sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s.Jobs.EndSession(r.PathValue("id")) // one it does not know (any more) is ended too
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST /api/jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.Jobs.Cancel(r.PathValue("id")); err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
@@ -446,7 +466,11 @@ func (s *Server) submitPrivate(w http.ResponseWriter, r *http.Request, req engin
 	}
 	j, feed, err := s.Jobs.SubmitPrivate(req)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		status := http.StatusBadRequest
+		if errors.Is(err, jobs.ErrForeignSession) {
+			status = http.StatusForbidden
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
 	defer func() {

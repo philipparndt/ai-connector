@@ -65,6 +65,12 @@ type Request struct {
 	// event streams, dropped from memory when it ends. Only for models that take it (Model.Private); the caller
 	// follows the job on the response of its submission (jobs.Manager.SubmitPrivate).
 	Private bool `json:"private,omitempty"`
+	// PrivateSession: a private chat of a private session (docs/api.md "Private sessions"): the backend keeps the
+	// conversation's prompt cache for the session's next round — in memory only, the session's own — until the
+	// session ends (SessionCacher.ForgetSession). An id of 32 hex digits (128 random bits, jobs.ValidSessionID).
+	// PrivateSessionIdle: how long the session may rest before it ends (seconds; 0: the worker's default).
+	PrivateSession     string `json:"privateSession,omitempty"`
+	PrivateSessionIdle int    `json:"privateSessionIdle,omitempty"`
 
 	// embed: the texts are compared with each other
 	Texts []string `json:"texts,omitempty"`

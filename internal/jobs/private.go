@@ -116,8 +116,11 @@ func checkPrivate(md *engine.Model, r *engine.Request) error {
 		return errors.New("a private job continues no other job: send the whole conversation")
 	case len(r.Messages) == 0:
 		return errors.New("no messages")
+	case r.PrivateSession != "" && !ValidSessionID(r.PrivateSession):
+		return ErrSessionID
 	}
-	*r = engine.Request{Model: r.Model, Private: true, Messages: r.Messages, Tools: r.Tools,
+	*r = engine.Request{Model: r.Model, Private: true, PrivateSession: r.PrivateSession, PrivateSessionIdle: r.PrivateSessionIdle,
+		Messages: r.Messages, Tools: r.Tools,
 		Temperature: r.Temperature, TopP: r.TopP, TopK: r.TopK, PresencePenalty: r.PresencePenalty, Greedy: r.Greedy,
 		MaxTokens: r.MaxTokens, Think: r.Think, Client: r.Client, ClientID: r.ClientID}
 	return nil
@@ -172,10 +175,14 @@ func (m *Manager) endPrivate(j *Job) {
 	}
 	f := m.follows[j.ID]
 	delete(m.follows, j.ID)
+	session := j.Request.PrivateSession
 	j.Request = engine.Request{Model: j.Model, Private: true}
 	j.Text, j.Status, j.Error, j.Problem = "", "", "", nil
 	j.Tools, j.Logs, j.Result, j.Stats = nil, nil, nil, nil
 	m.mu.Unlock()
+	if session != "" {
+		m.sessions.finish(session)
+	}
 	if f != nil {
 		f.end()
 	}

@@ -33,6 +33,10 @@ func Load(string) (*Engine, error) { return nil, mlx.ErrUnsupported }
 
 func (e *Engine) Close()                     {}
 func (e *Engine) Forget()                    {}
+func (e *Engine) ForgetWords()               {}
+func (e *Engine) HasCache(string) bool       { return false }
+func (e *Engine) ForgetCache(string)         {}
+func (e *Engine) SessionCaches() int         { return 0 }
 func (e *Engine) Memory() (active, peak int) { return 0, 0 }
 func (e *Engine) Defaults() Defaults         { return ModelDefaults(e.Cfg, GenerationConfig{}) }
 

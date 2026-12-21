@@ -1,6 +1,10 @@
 package engine
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/philipparndt/ai-connector/internal/llm"
+)
 
 // Which models take private jobs, and where they run: the built-in chat models and a runtime on this machine do;
 // Claude Code, a runtime at another host, other kinds and engines not known here do not.
@@ -36,5 +40,27 @@ func TestPrivacy(t *testing.T) {
 	shown := WithPrivacy(ms)
 	if !shown[0].Private || shown[0].Location != LocationLocal || ms[0].Private || ms[0].Location != "" {
 		t.Fatalf("WithPrivacy: %+v from %+v", shown[0], ms[0])
+	}
+}
+
+// The prompt cache a chat reads and keeps: the shared one for a plain chat, none for a private chat without a
+// session, a session's own for a round of a private session — never another's, never the shared one.
+func TestCacheKey(t *testing.T) {
+	const a, b = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	plain := cacheKey(Request{})
+	lone := cacheKey(Request{Private: true})
+	ka, kb := cacheKey(Request{Private: true, PrivateSession: a}), cacheKey(Request{Private: true, PrivateSession: b})
+	if plain != llm.CacheShared || lone != llm.CacheNone || ka != llm.SessionCache(a) || ka == kb || ka == plain || ka == lone {
+		t.Fatalf("cache keys: %q %q %q %q", plain, lone, ka, kb)
+	}
+	// a session named on a plain chat is no session (the job manager refuses it before)
+	if cacheKey(Request{PrivateSession: a}) != llm.CacheShared {
+		t.Fatal("a plain chat read a session's cache")
+	}
+	if o := chatOptions(llm.Defaults{}, Request{Private: true, PrivateSession: a}); o.Cache != ka {
+		t.Fatalf("chatOptions: %q", o.Cache)
+	}
+	if ev := SessionStats(true); ev.Type != "stats" || ev.Data["sessionCache"] != SessionWarm || SessionStats(false).Data["sessionCache"] != SessionCold {
+		t.Fatalf("SessionStats: %+v", ev)
 	}
 }

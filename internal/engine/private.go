@@ -66,3 +66,28 @@ func loopback(raw string) bool {
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
 }
+
+// SessionCacher is a backend that keeps private sessions' prompt caches (ChatBackend): ForgetSession drops one (the
+// session ended, went idle, or its client said so). A backend that does not keep them (a runtime's: the runtime
+// keeps its own prefix cache, docs/api.md) is not one.
+type SessionCacher interface {
+	ForgetSession(id string)
+}
+
+// Session cache states (the "sessionCache" statistic of a private session's round): warm, the backend has the
+// session's cache and the round continues it; cold, it has none (the session's first round, or its cache was
+// dropped: the worker restarted, the model was swapped, memory ran short) and the conversation is read in full.
+const (
+	SessionWarm = "warm"
+	SessionCold = "cold"
+)
+
+// SessionStats is the statistics event a private session's round starts with: whether it continues the session's
+// cache. Numbers and a word, nothing of the conversation.
+func SessionStats(warm bool) Event {
+	state := SessionCold
+	if warm {
+		state = SessionWarm
+	}
+	return Event{Type: "stats", Data: map[string]any{"sessionCache": state}}
+}

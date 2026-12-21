@@ -240,9 +240,10 @@ tool definitions, the answer, the thinking, the tool calls, the status lines, lo
   `log`, `result`) is sent to anyone else; `GET /api/jobs/{id}/transcript`, star, title, folder and retry refuse it;
 * **is dropped from memory when the job ends**: the caller has the answer by then, the job leaves the lists (the
   streams say so with `{"jobId"}`, as for a deleted job), its content is released, and the built-in chat engine
-  drops its prompt cache and its tokenizer's word cache (so a private chat's next round reads its whole conversation
-  again: slower than a kept chat's follow-up). Nothing of it survives
-  the job, or a restart. A queued private job is not run again after a restart either;
+  drops its tokenizer's word cache. A private job never reads or writes the prompt cache plain chats share; without
+  a private session its next round reads its whole conversation again (slower than a kept chat's follow-up) — with
+  one ("Private sessions" below) the session's own cache is kept in memory until the session ends. Nothing of it
+  survives the job (but that cache), or a restart. A queued private job is not run again after a restart either;
 * **crosses the server→worker tunnel** like every job (that hop is needed), and the worker treats it the same way.
   The server keeps nothing of it: it passes the worker's answer on to the caller.
 
@@ -318,6 +319,81 @@ no other path (retry, the TUI, `ai-connector run`) can make a private job nobody
 /v1/messages` (Anthropic's API) and the connectors ignore the field — no confirmation, so a caller stops;
 `/v1/embeddings`, `/embed` and the classifiers run on the direct path, which keeps nothing in the history anyway but
 has no confirmation either.
+
+### Private sessions (`"private_session"`)
+
+A private chat with tools runs round after round (the model calls a tool, the application sends the result back,
+the model goes on), and every round sends the whole conversation again. A private job keeps nothing, so without a
+session every round reads that conversation again from its first token (a system prompt of a few thousand tokens
+and every earlier tool result). A **private session** lets the worker keep one conversation's prompt cache between
+its rounds — the conversation's own, in memory only — so that a round reads only what is new.
+
+**Lifecycle.**
+
+1. `POST /v1/private-sessions` (client or device token), body optional: `{"idle_seconds": 300}` →
+   `201 {"id":"<32 hex digits>","object":"private_session","idle_seconds":600}`. The id is 128 random bits, bound to
+   the token that opened it (a client token: that client; a device token: that device). `idle_seconds`: how long
+   the session may rest (no round running) before it ends; a client may ask for less than the server's
+   (`MLXLAB_PRIVATE_SESSION_IDLE`, a duration such as `10m` or seconds; default 10 minutes; at least 30 s), not more.
+2. Every private chat request of the conversation names it: `"private_session": "<id>"` in the body of
+   `POST /v1/chat/completions` (with `"private": true`; without it → 400), or the header
+   `X-AI-Connector-Private-Session: <id>`.
+3. `DELETE /v1/private-sessions/{id}` → `204` when the conversation ends (also for a session that is gone already).
+
+**When the cache goes.** The session's cache is dropped — the next round reads the whole conversation again — when
+
+* the client ends the session (`DELETE`; a round that runs finishes first, and its cache goes then);
+* the session rests longer than its idle time (on the server, and on the worker with its own timer);
+* the server or the worker restarts (sessions live in memory only);
+* the worker needs the room: it keeps the caches of a few sessions per loaded model (`llm.MaxSessionCaches`, 4; a
+  new one drops the one used least recently), drops more while MLX holds more than nine tenths of the memory the
+  GPU should keep resident, and drops all of them when it loads another chat model.
+
+**Isolation.** A session's cache is read by that session's rounds only: never by another session, another client or
+a plain chat; plain chats keep sharing their own cache, which a private job never reads or writes. A request that
+names another client's session is refused: `403 {"error":{"code":"private_session_forbidden",…}}` (also for its
+`DELETE`). An id that is not 32 hex digits → `400 private_session_invalid`.
+
+**Routing.** All rounds of a session go to one worker (sticky): the one its first round went to, while it is
+connected and takes the model privately. When it is gone (or cannot be reached), the round goes to another worker
+and runs there **without a cache** — it does not fail. Between server and worker the session has another random id
+(the worker never sees the client's id, and each worker its own).
+
+**An id the server does not know** (it restarted, the session expired or was ended) is not an error either: the
+round runs in a **new session**, which the answer names (`"renewed": true`). The client names that id from then on.
+
+**The answer** says the session (in addition to the private-job confirmation, which is unchanged), and nothing of
+the conversation:
+
+* the header `X-AI-Connector-Private-Session: <id>` — the session the next round should name;
+* not streamed: `"private_session": {"id","renewed","cache"?}` at the top of the JSON answer;
+* streamed: the first chunk (the one with `"private": true`) has `"private_session": {"id","renewed"}`; when the
+  worker starts the round, a chunk of its own with an empty `delta` says `"private_session": {"id","renewed",
+  "cache":"warm"|"cold"}` (for a progress display: `warm`, the round continues the session's cache; `cold`, it reads
+  the whole conversation — the session's first round, or its cache was dropped); the last chunk repeats it;
+* `usage.prompt_tokens_details.cached_tokens`: the prompt tokens taken from the cache (`usage` of the JSON answer
+  and of the last chunk).
+
+`cache` is absent for a model whose runtime is not ai-connector's: a local runtime (Ollama, LM Studio, llama.cpp,
+vLLM) keeps its own prefix cache, in its own memory, whatever ai-connector does (llama.cpp's server reuses a slot's
+KV cache, `cache_prompt`; Ollama keeps the last prompt's KV cache of a loaded model; vLLM caches prefixes); a session
+only keeps the rounds on one worker there, and cannot drop that cache when it ends ("What it does not guarantee"
+above).
+
+**Capabilities.** `GET /api/capabilities` has `"privateSessions": true` and `"privateSessionIdleSeconds"` (the
+server's idle time); absent on a server from before private sessions, which ignores the field (a round then runs
+without a session, and its answer has no `private_session`: the private-job confirmation still holds). A worker says
+`"privateSessions": true` in its `GET /api/info`.
+
+As built: the server's sessions are `hub/private_sessions.go` (in memory: id, owner, idle time, the worker and the
+session's id there); the job carries `"privateSession"` and `"privateSessionIdle"` to the worker
+(`engine.Request.PrivateSession`), whose `jobs/sessions.go` binds the id to the job's `clientId`, times it out and
+tells the backends to drop it (`engine.SessionCacher`). The built-in chat engine keeps each session's cache as MLX
+arrays beside the shared one (`llm.promptCaches`, `llm.Options.Cache`): the state after the round's prompt, which
+the next round continues when its prompt begins with the same tokens. Nothing of a session is written to a file or
+logged. On the worker itself `POST /api/private-sessions` (`{"clientId"?,"idleSeconds"?}` → `{"id","idleSeconds"}`)
+and `DELETE /api/private-sessions/{id}` do the same for a caller of its own API; through the server, `POST
+/api/jobs` drops `privateSession` (sessions go through `/v1/chat/completions`).
 
 **Files.** Independent of private jobs, what holds conversations is the worker's user's only: `history.json` is
 written 0600 (a file from before is tightened when the worker starts), the config and state directories are made
@@ -465,8 +541,9 @@ An application sends its images along as `data:` URLs ("Files sent along" above)
 
 What the token can run now, so that an application knows what to offer without knowing the workers.
 
-`GET /api/capabilities` → `{"user":"<the person the token acts for, or \"\">","models":[<model>…],"private":true}`
-(`private`: this server knows private jobs, "Private jobs" above; absent on a server from before them). A model is
+`GET /api/capabilities` → `{"user":"<the person the token acts for, or \"\">","models":[<model>…],"private":true,
+"privateSessions":true,"privateSessionIdleSeconds":600}` (`private`: this server knows private jobs, "Private jobs"
+above; `privateSessions`: and private sessions, "Private sessions" above; absent on a server from before them). A model is
 listed when a connected worker has it **on disk** (nothing is downloaded for it): any worker for most models, for
 Claude Code (`claude-code/*`) only the worker of `user` (the device's user, the client token's owner; "Agents
 (Claude Code)", Ownership). A model:

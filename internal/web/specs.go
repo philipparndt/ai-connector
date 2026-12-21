@@ -109,8 +109,9 @@ func (s *Server) state(rt *route) WorkerState {
 
 // info: GET /api/info — who this is, what it can do (routes: it understands the hub's route header; private: it
 // knows private jobs, engine.Request.Private — the hub gives one to no worker that does not say so) and what it is
-// doing.
+// doing. privateSessions: it keeps private sessions' prompt caches (engine.Request.PrivateSession).
 func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"app": "mlxlab", "role": "worker", "name": HostName(), "routes": true, "private": true,
-		"specs": s.specs(), "state": s.state(routeOf(r))})
+		"privateSessions": true,
+		"specs":           s.specs(), "state": s.state(routeOf(r))})
 }

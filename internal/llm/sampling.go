@@ -25,6 +25,9 @@ type Options struct {
 	// RepetitionPenalty divides a positive logit (multiplies a negative one) of every token already written in this
 	// answer (1 or 0: off). Unlike transformers it does not count the prompt's tokens.
 	RepetitionPenalty float32 `json:"repetitionPenalty"`
+	// Cache: the prompt cache the generation reads and keeps its state in (promptcache.go): CacheShared, CacheNone
+	// or a private session's (SessionCache)
+	Cache string `json:"-"`
 }
 
 // penalised: the sampler keeps the answer's tokens (the presence mask).

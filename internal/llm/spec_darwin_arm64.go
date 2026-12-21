@@ -97,7 +97,7 @@ func (md *model) prefillMTP(ctx context.Context, rest []int, c *cache) (array, e
 // st and passes each token on.
 func (e *Engine) generateSpec(ctx context.Context, ids []int, o Options, st *Stats, start time.Time, onToken func(int)) error {
 	md := e.md
-	c, rest := e.startFrom(ids)
+	c, rest := e.startFrom(o.Cache, ids)
 	st.CachedTokens = len(ids) - len(rest)
 	defer c.free()
 	logits, err := md.prefillMTP(ctx, rest, c)
@@ -109,10 +109,7 @@ func (e *Engine) generateSpec(ctx context.Context, ids []int, o Options, st *Sta
 	y := mlx.Keep(s.next(logits))
 	mlx.Eval(append(append(c.arrays(), y), s.state()...)...)
 	st.Prefill = time.Since(start)
-	if e.snap != nil {
-		e.snap.free()
-	}
-	e.snap, e.prompt = c.snapshot(), ids
+	e.keepCache(o.Cache, c, ids)
 	tok := y.ItemInt()
 	mlx.Free(y)
 	mlx.FreeTemps()

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -29,9 +30,12 @@ type Engine struct {
 	// the sampling settings of config.json's model type and generation_config.json
 	defaults Defaults
 
-	// the prompt cache: the state after the last prompt (a follow-up round of the same conversation extends it)
+	// the shared prompt cache: the state after the last prompt of a non-private chat (a follow-up round of the same
+	// conversation extends it)
 	prompt []int
 	snap   *cache
+	// the private sessions' prompt caches (promptcache.go): each session's own, in memory only
+	sessions promptCaches[*cache]
 }
 
 // Stats describe one generation.
@@ -148,6 +152,9 @@ func (e *Engine) Close() {
 			e.snap.free()
 			e.snap = nil
 		}
+		for _, c := range e.sessions.dropAll() {
+			c.free()
+		}
 		if e.md != nil {
 			e.md.free()
 			e.md = nil
@@ -159,8 +166,7 @@ func (e *Engine) Close() {
 	e.work = nil
 }
 
-// Forget drops the prompt cache (the tokens of the last prompt and the state after them) and the tokenizer's
-// remembered words: after a private chat nothing of its conversation stays here.
+// Forget drops every prompt cache (the shared one and the private sessions') and the tokenizer's remembered words.
 func (e *Engine) Forget() {
 	e.tok.Forget()
 	if e.work == nil {
@@ -173,8 +179,76 @@ func (e *Engine) Forget() {
 		}
 		clear(e.prompt)
 		e.prompt = nil
+		for _, c := range e.sessions.dropAll() {
+			c.free()
+		}
 		return nil
 	})
+}
+
+// ForgetWords drops the tokenizer's remembered words (after a private chat: its words do not stay here).
+func (e *Engine) ForgetWords() { e.tok.Forget() }
+
+// HasCache: the private session's cache key (SessionCache) has a cache now — the next round of its conversation
+// continues it. Not on the engine's thread: it may be asked while another generation runs.
+func (e *Engine) HasCache(key string) bool { return e.sessions.has(key) }
+
+// ForgetCache drops a private session's cache (its session ended or went idle). It waits for a generation that
+// runs.
+func (e *Engine) ForgetCache(key string) {
+	if e.work == nil {
+		return
+	}
+	_ = e.do(func() error {
+		if c, ok := e.sessions.drop(key); ok {
+			c.free()
+		}
+		return nil
+	})
+}
+
+// SessionCaches is how many private sessions' caches are kept now.
+func (e *Engine) SessionCaches() int { return e.sessions.len() }
+
+// cacheFor is the cache a generation starts from (cache key o.Cache) and the prompt it is after (nil, nil: none).
+func (e *Engine) cacheFor(key string) (*cache, []int) {
+	switch key {
+	case CacheShared:
+		return e.snap, e.prompt
+	case CacheNone:
+		return nil, nil
+	}
+	prompt, c, ok := e.sessions.get(key)
+	if !ok {
+		return nil, nil
+	}
+	return c, prompt
+}
+
+// keepCache keeps the state after the prompt ids as the cache of key (on the engine's thread): the shared one, a
+// private session's (others dropped beyond MaxSessionCaches, and while MLX holds more than nine tenths of the
+// memory the GPU should keep resident: memory pressure), or none.
+func (e *Engine) keepCache(key string, c *cache, ids []int) {
+	switch key {
+	case CacheNone:
+		return
+	case CacheShared:
+		if e.snap != nil {
+			e.snap.free()
+		}
+		e.snap, e.prompt = c.snapshot(), ids
+		return
+	}
+	for _, old := range e.sessions.put(key, slices.Clone(ids), c.snapshot(), MaxSessionCaches) {
+		old.free()
+	}
+	for e.wired > 0 && mlx.ActiveMemory() > e.wired/10*9 {
+		old, ok := e.sessions.dropOldest(key)
+		if !ok {
+			break
+		}
+		old.free()
+	}
 }
 
 // Memory is MLX's active memory and its peak (bytes).
@@ -240,7 +314,7 @@ func (e *Engine) Generate(ctx context.Context, prompt string, o Options, onText 
 		if e.md.mtp != nil {
 			return e.generateSpec(ctx, ids, o, &st, start, func(tok int) { emit(e.tok.DecodeBytes([]int{tok}, false)) })
 		}
-		c, rest := e.startFrom(ids)
+		c, rest := e.startFrom(o.Cache, ids)
 		st.CachedTokens = len(ids) - len(rest)
 		defer c.free()
 		// the prompt, in chunks (bounded memory); the state after it is kept for the next round
@@ -262,10 +336,7 @@ func (e *Engine) Generate(ctx context.Context, prompt string, o Options, onText 
 		y := mlx.Keep(s.next(logits))
 		mlx.Eval(append(append(c.arrays(), y), s.state()...)...)
 		st.Prefill = time.Since(start)
-		if e.snap != nil {
-			e.snap.free()
-		}
-		e.snap, e.prompt = c.snapshot(), ids
+		e.keepCache(o.Cache, c, ids)
 		mlx.FreeTemps()
 		defer func() { mlx.Free(y) }()
 		for i := 0; ; i++ {
@@ -314,17 +385,17 @@ func (e *Engine) Generate(ctx context.Context, prompt string, o Options, onText 
 // startFrom picks up the cached state when the prompt continues the last one (a new round of the same
 // conversation): the cache and the tokens still to run. A model with only attention layers can also cut the cache
 // back to a shorter common prefix; the recurrent state of the gated delta-net layers cannot be cut.
-func (e *Engine) startFrom(ids []int) (*cache, []int) {
-	if e.snap != nil {
+func (e *Engine) startFrom(key string, ids []int) (*cache, []int) {
+	if snap, prompt := e.cacheFor(key); snap != nil {
 		common := 0
-		for common < len(ids) && common < len(e.prompt) && ids[common] == e.prompt[common] {
+		for common < len(ids) && common < len(prompt) && ids[common] == prompt[common] {
 			common++
 		}
 		switch {
-		case common == len(e.prompt) && common < len(ids):
-			return e.snap.snapshot(), ids[common:]
+		case common == len(prompt) && common < len(ids):
+			return snap.snapshot(), ids[common:]
 		case !e.Cfg.Hybrid() && common > 0 && common < len(ids):
-			c := e.snap.snapshot()
+			c := snap.snapshot()
 			c.offset = common
 			return c, ids[common:]
 		}

@@ -33,6 +33,8 @@ func (s *Server) clientAPI(mux *http.ServeMux) {
 	api.HandleFunc("GET /v1/models", s.v1Models)
 	api.HandleFunc("POST /v1/embeddings", s.v1Embeddings)
 	api.HandleFunc("POST /v1/chat/completions", s.v1Chat)
+	api.HandleFunc("POST /v1/private-sessions", s.v1OpenPrivateSession) // private_sessions.go
+	api.HandleFunc("DELETE /v1/private-sessions/{id}", s.v1EndPrivateSession)
 	api.HandleFunc("POST /v1/messages", s.v1Messages) // Anthropic's (anthropic.go)
 	api.HandleFunc("POST /v1/messages/count_tokens", s.v1CountTokens)
 	api.HandleFunc("POST /v1/systemone", s.layaClassify)

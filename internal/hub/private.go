@@ -98,17 +98,57 @@ func narrowPrivate(nodes []*node, m catalogModel) ([]*node, *apiError) {
 }
 
 // placePrivate picks the worker for a private chat (v1Chat): never Claude Code, and only a worker that takes
-// private jobs for the model.
-func (s *Server) placePrivate(ctx context.Context, name string) (*chatRun, *apiError) {
+// private jobs for the model. prefer: the worker a private session's rounds go to (sticky, private_sessions.go) —
+// taken while it is connected, takes the model privately and has the room; otherwise any other.
+func (s *Server) placePrivate(ctx context.Context, name, prefer string) (*chatRun, *apiError) {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), claudePrefix) {
 		return nil, privateRefusal("%s does not take private requests: Claude Code keeps transcripts and sends the conversation to Anthropic",
 			strings.ToLower(strings.TrimSpace(name)))
+	}
+	if prefer != "" {
+		sticky := func(nodes []*node, m catalogModel) ([]*node, *apiError) {
+			able, e := narrowPrivate(nodes, m)
+			if e != nil {
+				return nil, e
+			}
+			for _, n := range able {
+				if n.id == prefer {
+					return []*node{n}, nil
+				}
+			}
+			return nil, &apiError{http.StatusConflict, "no_worker", "the session's worker is gone"}
+		}
+		if n, m, e := s.placeAmong(ctx, name, "chat", sticky); e == nil {
+			return &chatRun{s: s, n: n, model: m.ID, private: true, since: time.Now().Unix()}, nil
+		}
 	}
 	n, m, e := s.placeAmong(ctx, name, "chat", narrowPrivate)
 	if e != nil {
 		return nil, e
 	}
 	return &chatRun{s: s, n: n, model: m.ID, private: true, since: time.Now().Unix()}, nil
+}
+
+// placePrivateExcept picks another worker for a private chat than the one with the id gone (a private session's
+// worker that cannot be reached).
+func (s *Server) placePrivateExcept(ctx context.Context, name, gone string) (*node, *apiError) {
+	n, _, e := s.placeAmong(ctx, name, "chat", func(nodes []*node, m catalogModel) ([]*node, *apiError) {
+		able, e := narrowPrivate(nodes, m)
+		if e != nil {
+			return nil, e
+		}
+		var out []*node
+		for _, n := range able {
+			if n.id != gone {
+				out = append(out, n)
+			}
+		}
+		if len(out) == 0 {
+			return nil, &apiError{http.StatusServiceUnavailable, "no_worker", "no other worker takes the model privately"}
+		}
+		return out, nil
+	})
+	return n, e
 }
 
 // privateStream is the answer of a private job's submission: the worker's stream of the job for its caller
@@ -130,6 +170,13 @@ var privateStart = 30 * time.Second
 // its id and state. A worker that answers otherwise (it does not know private jobs: it should not have been chosen)
 // has the job taken back at once and the request fails.
 func (s *Server) startPrivate(n *node, job map[string]any) (*privateStream, string, string, *apiError) {
+	p, id, state, e, _ := s.startPrivateAt(n, job)
+	return p, id, state, e
+}
+
+// startPrivateAt is startPrivate that also says whether the worker could not be reached (the job is not there:
+// it may go elsewhere).
+func (s *Server) startPrivateAt(n *node, job map[string]any) (*privateStream, string, string, *apiError, bool) {
 	ctx, cancel := context.WithCancel(context.Background()) // the stream's life: ended by close
 	start := time.AfterFunc(privateStart, cancel)
 	defer start.Stop()
@@ -137,8 +184,14 @@ func (s *Server) startPrivate(n *node, job map[string]any) (*privateStream, stri
 	resp, err := s.fleet.request(ctx, n, http.MethodPost, "/api/jobs", bytes.NewReader(b), "application/json")
 	if err != nil {
 		cancel()
-		return nil, "", "", &apiError{http.StatusBadGateway, "worker_error", n.name + ": " + err.Error()}
+		return nil, "", "", &apiError{http.StatusBadGateway, "worker_error", n.name + ": " + err.Error()}, true
 	}
+	p, id, state, e := s.readPrivateStart(n, resp, cancel)
+	return p, id, state, e, false
+}
+
+// readPrivateStart reads a private submission's answer up to the job as queued (startPrivate).
+func (s *Server) readPrivateStart(n *node, resp *http.Response, cancel context.CancelFunc) (*privateStream, string, string, *apiError) {
 	fail := func(e *apiError) (*privateStream, string, string, *apiError) {
 		cancel()
 		resp.Body.Close()
