@@ -61,13 +61,19 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # ---- the worker program for every platform (cmd/ai-connector), see internal/hub/tools.go ----
 # Without cgo: on a Mac MLX is reached through purego and the embedded mlx-c dylib (the Go linker signs it ad hoc);
 # on Linux and Windows the worker runs the embedder, the classifier and local OpenAI-compatible runtimes.
+# Linux: glibc's loader is named, since Go on Alpine names musl's for the build machine's own architecture.
 FROM src AS workers
 ARG VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     for p in darwin-arm64 linux-amd64 linux-arm64 windows-amd64; do \
+      case $p in \
+        linux-amd64) ld="-I /lib64/ld-linux-x86-64.so.2" ;; \
+        linux-arm64) ld="-I /lib/ld-linux-aarch64.so.1" ;; \
+        *) ld= ;; \
+      esac; \
       CGO_ENABLED=0 GOOS=${p%-*} GOARCH=${p#*-} \
-      go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/tools/mlxlab/$p ./cmd/ai-connector \
+      go build -trimpath -ldflags="-s -w -X main.version=${VERSION} $ld" -o /out/tools/mlxlab/$p ./cmd/ai-connector \
       && chmod 0755 /out/tools/mlxlab/$p || exit 1; \
     done
 
