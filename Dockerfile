@@ -77,6 +77,17 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       && chmod 0755 /out/tools/mlxlab/$p || exit 1; \
     done
 
+# ---- a worker in the cluster (docker build --target worker) ----
+# For models that run elsewhere (OpenRouter, a runtime on another machine): linux/arm64 or amd64, distroless with the
+# glibc the worker program needs. It writes only $MLXLAB_HOME. docs/deploy.md, "A worker in the cluster".
+FROM gcr.io/distroless/base-debian13:nonroot AS worker
+ARG TARGETOS
+ARG TARGETARCH
+COPY --from=workers /out/tools/mlxlab/${TARGETOS}-${TARGETARCH} /usr/local/bin/ai-connector
+ENV MLXLAB_HOME=/state MLXLAB_BUILTIN=none MLXLAB_RUNTIMES=none
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/ai-connector", "worker"]
+
 # ---- runtime ----
 # distroless static: CA certificates, tzdata, /etc/passwd with nonroot (65532), no shell.
 # There is no curl/wget for a Docker HEALTHCHECK; Kubernetes probes GET /healthz (no auth) instead

@@ -26,6 +26,7 @@ func TestPrivacy(t *testing.T) {
 		{"a runtime at another host", Model{ID: "x/q", Kind: Chat, Backend: BackendOpenAI, served: served("https://api.example.com/v1")}, false, LocationCloud},
 		{"a runtime in the LAN", Model{ID: "x/q", Kind: Chat, Backend: BackendOpenAI, served: served("http://192.168.1.20:8000/v1")}, false, LocationCloud},
 		{"a runtime model without its runtime", Model{ID: "x/q", Kind: Chat, Backend: BackendOpenAI}, false, LocationCloud},
+		{"OpenRouter", Model{ID: "openrouter/z-ai/glm-5.3:free", Kind: Chat, Backend: BackendOpenRouter, served: served(OpenRouterURL)}, false, LocationCloud},
 		{"Claude Code", Model{ID: "claude-code/sonnet", Kind: Chat, Backend: BackendClaudeCode}, false, LocationCloud},
 		{"Claude Code by its id", Model{ID: "claude-code/opus", Kind: Chat, Backend: "mlx-go"}, false, LocationCloud},
 		{"an image model", Model{ID: "flux", Kind: Image, Backend: "mflux"}, false, LocationLocal},

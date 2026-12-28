@@ -144,7 +144,8 @@ func shellQuote(s string) string {
 }
 
 // defaultChatModel asks the hub at base for its default chat model: the one GET /v1/models marks "default", else
-// (an older hub) the first chat model that is not Claude Code.
+// the first chat model that is not Claude Code or OpenRouter's (a session's code goes to a cloud only when
+// someone chose that: --model).
 func defaultChatModel(base, token string) (string, error) {
 	req, _ := http.NewRequest(http.MethodGet, base+"/v1/models", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -171,7 +172,7 @@ func defaultChatModel(base, token string) (string, error) {
 		if m.Default {
 			return m.ID, nil
 		}
-		if first == "" && m.Kind == "chat" && !strings.HasPrefix(m.ID, "claude-code/") {
+		if first == "" && m.Kind == "chat" && !strings.HasPrefix(m.ID, "claude-code/") && !strings.HasPrefix(m.ID, engine.BackendOpenRouter+"/") {
 			first = m.ID
 		}
 	}

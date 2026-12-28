@@ -88,9 +88,9 @@ export function snippets(i: SnippetInput): Snippet[] {
 
 /**
  * The model a snippet should name: the first of that kind the server lists — for chat one that is not Claude Code (it
- * runs only for its owner, on their subscription), unless there is nothing else — else the default.
+ * runs only for its owner, on their subscription) or OpenRouter's (a cloud), unless there is nothing else — else the default.
  */
 export function pickModel(models: { id: string; kind: string }[], kind: "chat" | "embed", fallback: string): string {
   const of = models.filter((m) => m.kind === kind);
-  return (of.find((m) => !m.id.startsWith("claude-code/")) ?? of[0])?.id ?? fallback;
+  return (of.find((m) => !m.id.startsWith("claude-code/") && !m.id.startsWith("openrouter/")) ?? of[0])?.id ?? fallback;
 }

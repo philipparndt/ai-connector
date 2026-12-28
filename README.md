@@ -28,6 +28,15 @@ LM Studio (:1234), llama.cpp (:8080), vLLM (:8000) — at start and every 30 s, 
 picks them: unset = those four on 127.0.0.1, `none` = off, or a list like `ollama,gpu=http://10.0.0.5:8000#key`
 (name=URL, a key after `#`).
 
+**OpenRouter (cloud)**: a worker with an API key of [OpenRouter](https://openrouter.ai/settings/keys) also offers its
+chat models, as `openrouter/<model>` (e.g. `openrouter/z-ai/glm-5.3:free`), with the caller's tools and images where the
+model takes them. Put the key into `~/.config/mlxlab/openrouter-key` (mode 0600; or `MLXLAB_OPENROUTER_KEY`) and
+restart the worker. `MLXLAB_OPENROUTER_MODELS` says which models: `free` (the default: only those that cost nothing),
+`all`, or a list like `free,anthropic/claude-sonnet-4.5` — the others cost your OpenRouter credits, whoever asks. What is
+asked goes to OpenRouter and the model's provider; a vboard connector therefore uses such a model only when it is
+chosen. These chats run beside the worker's queue, so a Raspberry Pi can be server and worker in one
+([docs/deploy.md](docs/deploy.md), "One program on a Raspberry Pi").
+
 **Agents (Claude Code)**: a worker where Claude Code is installed offers `claude-code/sonnet`, `/opus` and `/haiku`
 — chats with Claude Code as a long-running agent (one session per conversation, kept warm between turns, with its own
 folder, tools and MCP servers; see [docs/api.md](docs/api.md), "Agents (Claude Code)"). To enable it on a worker:
@@ -122,7 +131,7 @@ anyone running vboard-ai. Three ways:
    menu) → *Create token* (a personal token `vbp_…`, or a board token for one board). In the console, *Connectors* →
    *Add vboard*: the vboard address, the token, optionally a board id (then everyone on that board uses it; the token
    needs "Can edit" there) and the models (blank: the server's defaults, `MLXLAB_CLASSIFY_MODEL`,
-   `MLXLAB_EMBED_MODEL`, the first chat model a worker offers that is not Claude Code). Under *Chat agents* choose
+   `MLXLAB_EMBED_MODEL`, the first chat model a worker offers that is not Claude Code or OpenRouter's). Under *Chat agents* choose
    what people can pick from in vboard's chat panel, in order: chat models and **Claude Code** (`claude-code/*`), which
    works as an agent — it changes the board itself through vboard's MCP server, in a session kept warm per
    conversation — on the workers of the person who added the connector, with their Claude subscription, and is offered

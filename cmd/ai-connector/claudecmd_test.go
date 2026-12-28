@@ -59,7 +59,8 @@ func TestClaudeEnv(t *testing.T) {
 	}
 }
 
-// The default chat model: the one /v1/models marks, else the first chat model that is not Claude Code.
+// The default chat model: the one /v1/models marks, else the first chat model that is not Claude Code or
+// OpenRouter's.
 func TestDefaultChatModel(t *testing.T) {
 	answer := func(body string) string {
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -75,6 +76,7 @@ func TestDefaultChatModel(t *testing.T) {
 	for body, want := range map[string]string{
 		`{"data":[{"id":"e","kind":"embed"},{"id":"a","kind":"chat"},{"id":"b","kind":"chat","default":true}]}`: "b",
 		`{"data":[{"id":"claude-code/sonnet","kind":"chat"},{"id":"a","kind":"chat"}]}`:                         "a",
+		`{"data":[{"id":"openrouter/z-ai/glm-5.3:free","kind":"chat"},{"id":"qwen","kind":"chat"}]}`:            "qwen",
 	} {
 		if got, err := defaultChatModel(answer(body), "tok"); err != nil || got != want {
 			t.Errorf("%s: %q %v", body, got, err)
@@ -82,6 +84,9 @@ func TestDefaultChatModel(t *testing.T) {
 	}
 	if _, err := defaultChatModel(answer(`{"data":[{"id":"e","kind":"embed"}]}`), "tok"); err == nil || !strings.Contains(err.Error(), "no chat model") {
 		t.Errorf("none: %v", err)
+	}
+	if got, err := defaultChatModel(answer(`{"data":[{"id":"openrouter/z-ai/glm-5.3:free","kind":"chat"}]}`), "tok"); err == nil || !strings.Contains(err.Error(), "--model") {
+		t.Errorf("only OpenRouter's: %q %v", got, err)
 	}
 	if _, err := defaultChatModel(answer(`{}`), "wrong"); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Errorf("refused: %v", err)

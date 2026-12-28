@@ -45,7 +45,8 @@ export function PromptBox({
 
   const run = async () => {
     const model = helperModel();
-    if (!value.trim() || !prompt || !model) return;
+    if (!value.trim() || !prompt) return;
+    if (!model) return void toast.error("Enhance needs a chat model", { description: "Download one, or choose one in the settings beside Enhance." });
     setBusy(true);
     try {
       const out = await runChat(model, prompt.text, context ? `${context}\n\n${value}` : value);

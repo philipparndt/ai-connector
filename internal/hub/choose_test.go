@@ -30,7 +30,7 @@ func TestChooseOnlyWorkersThatListTheModel(t *testing.T) {
 }
 
 // The default chat model is the one a worker marks as its own default (its choice for its memory) when it has it,
-// else the first chat model a worker has; never Claude Code.
+// else the first chat model a worker has; never Claude Code or OpenRouter's.
 func TestDefaultChat(t *testing.T) {
 	small := catalogModel{ID: "qwen3.5-4b", Kind: "chat", Backend: "mlx-go", Here: true}
 	big := catalogModel{ID: "qwen4-35b-a3b", Kind: "chat", Backend: "mlx-go", Here: true, Default: true}
@@ -48,5 +48,9 @@ func TestDefaultChat(t *testing.T) {
 	mac.models = []catalogModel{claude}
 	if _, ok := defaultChat(fleetModels([]*node{mac})); ok {
 		t.Fatal("Claude Code became the default")
+	}
+	mac.models = []catalogModel{{ID: "openrouter/z-ai/glm-5.3:free", Kind: "chat", Backend: "openrouter", Here: true, Default: true}}
+	if _, ok := defaultChat(fleetModels([]*node{mac})); ok {
+		t.Fatal("an OpenRouter model became the default")
 	}
 }

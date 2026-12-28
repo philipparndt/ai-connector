@@ -210,17 +210,17 @@ func (s *Server) advertise(routed []*node, models []fleetModel, conf storedConne
 // hereOn: a connected worker has the model's files. Only such a model is offered to vboard: nothing large is
 // downloaded for a board without the owner's click (vboard_setup.go).
 // defaultChat is the default chat model, not Claude Code (it uses its owner's subscription, so it is used only when
-// chosen): the one a connected worker that has it marks as its own default (the catalogue's model for its memory),
+// chosen) and not OpenRouter's (what is asked goes to a cloud only when someone chose that): the one a connected worker that has it marks as its own default (the catalogue's model for its memory),
 // else the first chat model a connected worker has on disk. vboard's connectors, /v1/messages and GET /v1/models
 // ("default") share it.
 func defaultChat(models []fleetModel) (fleetModel, bool) {
 	for _, m := range models {
-		if m.Kind == "chat" && m.Default && !isClaudeModel(m.catalogModel) && hereOn(m) {
+		if m.Kind == "chat" && m.Default && !isClaudeModel(m.catalogModel) && m.Backend != "openrouter" && hereOn(m) {
 			return m, true
 		}
 	}
 	for _, m := range models {
-		if m.Kind == "chat" && !isClaudeModel(m.catalogModel) && hereOn(m) {
+		if m.Kind == "chat" && !isClaudeModel(m.catalogModel) && m.Backend != "openrouter" && hereOn(m) {
 			return m, true
 		}
 	}

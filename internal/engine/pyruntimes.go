@@ -277,7 +277,7 @@ func haveGPU(kind string) bool {
 // BuiltinBackends are the names of the backends in Go (the backend a model names, Backend.Name()): a local runtime
 // with one of them would take its models over, so none may have one.
 var BuiltinBackends = map[string]bool{"go": true, "mlx-go": true, "cutout": true, "mflux": true, "ltx": true, "music": true,
-	"speech": true, "sound": true, "avatar": true, BackendClaudeCode: true, BackendOpenAI: true}
+	"speech": true, "sound": true, "avatar": true, BackendClaudeCode: true, BackendOpenAI: true, BackendOpenRouter: true}
 
 // AddLocalRuntimes adds the runtimes of dir (<config dir>/runtimes.d/<name>/runtime.json with its script beside it):
 // a machine's own Python runtimes, run by the generic backend. Only when the worker allows them

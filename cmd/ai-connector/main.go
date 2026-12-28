@@ -336,7 +336,10 @@ func setup(root, own string) (*engine.Catalog, *jobs.Manager) {
 		kept = append(kept, b)
 	}
 	backends = kept
-	cat.Keep(func(m *engine.Model) bool { return runs[m.Backend] && engine.ModelRuns(m) })
+	// MLXLAB_BUILTIN=none: none of these, only what runs elsewhere (local runtimes, OpenRouter, Claude Code) — a small
+	// machine then never loads the embedder or the classifier for the server
+	builtin := os.Getenv("MLXLAB_BUILTIN") != "none"
+	cat.Keep(func(m *engine.Model) bool { return builtin && runs[m.Backend] && engine.ModelRuns(m) })
 	// local OpenAI-compatible servers (Ollama, LM Studio, llama.cpp, vLLM): their models, found now and every 30 s
 	rts, err := engine.ParseRuntimes(os.Getenv("MLXLAB_RUNTIMES"))
 	if err != nil {
@@ -347,6 +350,17 @@ func setup(root, own string) (*engine.Catalog, *jobs.Manager) {
 		oa.Discover(context.Background())
 		go oa.Watch(context.Background(), 30*time.Second)
 		backends = append(backends, oa)
+	}
+	// OpenRouter's models (a cloud), when this worker has a key for it
+	if key, err := engine.OpenRouterKey(root); err != nil {
+		fmt.Fprintln(os.Stderr, "openrouter:", err)
+	} else if key != "" {
+		or := &engine.OpenRouterBackend{Catalog: cat, Key: key, Models: os.Getenv("MLXLAB_OPENROUTER_MODELS")}
+		if err := or.Discover(context.Background()); err != nil {
+			fmt.Fprintf(os.Stderr, "%v (tried again every 30 s)\n", err)
+		}
+		go or.Watch(context.Background(), 30*time.Second)
+		backends = append(backends, or)
 	}
 	// Claude Code, when it is installed here (internal/agents): its jobs run beside the queue
 	backends = append(backends, claudeBackend(root, own, cat))

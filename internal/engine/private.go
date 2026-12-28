@@ -9,7 +9,7 @@ import (
 // Where a model runs (Model.Location).
 const (
 	LocationLocal = "local" // on this machine: the built-in engines, a runtime on a loopback address
-	LocationCloud = "cloud" // the conversation leaves this machine: Claude Code, a runtime at another host
+	LocationCloud = "cloud" // the conversation leaves this machine: Claude Code, OpenRouter, a runtime at another host
 )
 
 // PrivateHeader confirms a private job on the response of its submission (the worker's and the server's): a server
@@ -25,11 +25,14 @@ const PrivateHeader = "X-AI-Connector-Private"
 //     (docs/api.md);
 //   - a runtime at another host: no (the conversation leaves this machine);
 //   - Claude Code: no (it keeps transcripts and sends the conversation to Anthropic);
+//   - OpenRouter: no (the conversation goes to OpenRouter and the model's provider);
 //   - everything else (other kinds write their results to files; a backend not known here): no.
 func Privacy(m *Model) (private bool, location string) {
 	location = LocationLocal
 	switch {
 	case m.Backend == BackendClaudeCode || strings.HasPrefix(m.ID, BackendClaudeCode+"/"):
+		return false, LocationCloud
+	case m.Backend == BackendOpenRouter:
 		return false, LocationCloud
 	case m.Backend == BackendOpenAI:
 		if m.served == nil || !loopback(m.served.URL) {

@@ -130,7 +130,7 @@ Limits: a request body of at most 64 MB (a chat's images come with it); at most 
 
 ### `GET /v1/models`
 
-`{"object":"list","data":[{"id","object":"model","created":0,"owned_by":"ai-connector","kind":"chat|embed|classify","workers":["Mac Studio",…],"private": true|false,"location"?: "local"|"cloud","images"?: true|false}]}` — the chat, embed and classify models of the connected workers (an empty list while none is connected). `private`: a private request for the model would be taken now, and `location`: where it runs ("Private jobs" below; a server from before private jobs has neither field). `images` (chat models only): the model takes images with the messages ("Images in chats" below). `"default": true` marks the **default chat model**: the first chat model a connected worker has on disk that is not Claude Code (the one a vboard connector without a chosen model answers with; `ai-connector claude` starts Claude Code on it).
+`{"object":"list","data":[{"id","object":"model","created":0,"owned_by":"ai-connector","kind":"chat|embed|classify","workers":["Mac Studio",…],"private": true|false,"location"?: "local"|"cloud","images"?: true|false}]}` — the chat, embed and classify models of the connected workers (an empty list while none is connected). `private`: a private request for the model would be taken now, and `location`: where it runs ("Private jobs" below; a server from before private jobs has neither field). `images` (chat models only): the model takes images with the messages ("Images in chats" below). `"default": true` marks the **default chat model**: the first chat model a connected worker has on disk that is not Claude Code or OpenRouter's (the one a vboard connector without a chosen model answers with; `ai-connector claude` starts Claude Code on it).
 
 ### `POST /v1/embeddings`
 
@@ -264,6 +264,7 @@ too. A private job says nothing about *who* may ask: tokens work as before.
 | built-in chat models (MLX, in the worker's process) | `local` | yes |
 | a local runtime's chat models (Ollama, LM Studio, llama.cpp, vLLM) at a loopback address | `local` | yes — with the caveat above about the runtime's own logs |
 | a runtime configured at another host (`MLXLAB_RUNTIMES=name=https://…`) | `cloud` | no: the conversation leaves the worker's computer |
+| `openrouter/*` | `cloud` | no: the conversation goes to OpenRouter and the model's provider |
 | `claude-code/*` | `cloud` | no: Claude Code keeps transcripts and sends the conversation to Anthropic |
 | chat models of another engine, embed/classify, image, video, music, speech … | `local` | no (not a chat job, or an engine the rule does not know; the other kinds write their results to files) |
 
@@ -685,8 +686,8 @@ A connector: `{"id","kind":"vboard","name","url","board","enabled","models":{"cl
 * `board`: optional; with it the AI serves everyone on that board (the token needs "Can edit" there; a board token is
   bound to its board anyway).
 * `models`: catalogue ids or names as in `/v1/*` (`""` = the server's default: `MLXLAB_CLASSIFY_MODEL`,
-  `MLXLAB_EMBED_MODEL`, and for chat the first chat model a connected worker lists that is not Claude Code — a
-  `claude-code/*` model is used only when chosen). PATCH replaces the fields given.
+  `MLXLAB_EMBED_MODEL`, and for chat the first chat model a connected worker lists that is not Claude Code or
+  OpenRouter's — a `claude-code/*` or `openrouter/*` model is used only when chosen). PATCH replaces the fields given.
 * `agents` (phase 8b): what people can pick from in the chat panel of a vboard that knows agents, **in order**; `[]`
   (the default) = the chat model alone (`models.chat` or the server's default, as kind `model` whatever it is — how a
   connector answered before agents; vboard then lists it with the id `default`). An entry: `model` (catalogue id or
@@ -1572,7 +1573,7 @@ model, which may not exist yet.
   (`schtasks /Create … /SC ONLOGON`), and when Windows refuses that task (rights) the user's Run key
   (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; it starts at the next login). The environment that says
   where the files and the models are (`PATH`, `MLXLAB_HOME`, `XDG_CONFIG_HOME`, `MLXLAB_STATE`, `MLXLAB_MODELS_FROM`,
-  `MLXLAB_RUNTIMES`, `HF_HOME`, `HF_HUB_CACHE`, `HF_TOKEN_PATH`, `CLAUDE_CONFIG_DIR`) is kept in the plist/unit; on
+  `MLXLAB_RUNTIMES`, `MLXLAB_OPENROUTER_MODELS`, `MLXLAB_BUILTIN`, `HF_HOME`, `HF_HUB_CACHE`, `HF_TOKEN_PATH`, `CLAUDE_CONFIG_DIR`) is kept in the plist/unit; on
   Windows the command carries it as `--env KEY=VALUE` per key (a flag of `vboard` that accepts only these keys and
   sets them before anything reads the environment; `PATH` not — the task has the user's own), quoted for the
   Windows command line. A command longer than `schtasks /TR` takes (261 characters) goes to the Run key at once.
