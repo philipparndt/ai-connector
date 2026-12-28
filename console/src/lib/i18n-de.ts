@@ -109,6 +109,8 @@ export const de: Record<string, string> = {
   "Could not cancel": "Abbrechen fehlgeschlagen",
   "Cancel {name}": "{name} abbrechen",
   Cancel: "Abbrechen",
+  private: "privat",
+  "Private: its content goes only to the app that sent it and is not kept.": "Privat: Der Inhalt geht nur an die App, die ihn geschickt hat, und wird nicht gespeichert.",
 
   // worker words (lib/specs.ts)
   "too little memory": "zu wenig Speicher",

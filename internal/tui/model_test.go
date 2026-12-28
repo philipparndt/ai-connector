@@ -5,7 +5,8 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/philipparndt/ai-connector/internal/client"
 	"github.com/philipparndt/ai-connector/internal/engine"
@@ -67,13 +68,25 @@ func TestApplyUpdates(t *testing.T) {
 		t.Fatal("deleted job still there")
 	}
 
-	// the header knows the Mac; the whole view renders
+	// the header knows the Mac; the whole view renders, filling the window exactly (a box's border counts in its
+	// size: Lip Gloss v2)
 	mo.Update(workerMsg{Connected: true, Name: "studio"})
-	if v := mo.View(); !strings.Contains(v, "Mac online") || !strings.Contains(v, "in memory: qwen") {
+	v := mo.render()
+	if !strings.Contains(v, "Mac online") || !strings.Contains(v, "in memory: qwen") {
 		t.Fatalf("view:\n%s", v)
 	}
+	lines := strings.Split(v, "\n")
+	if len(lines) != 40 {
+		t.Errorf("%d lines for a window of 40", len(lines))
+	}
+	for i, l := range lines[1 : len(lines)-1] { // the panes (the header and the footer are as long as their text)
+		if w := lipgloss.Width(l); w != 140 {
+			t.Errorf("line %d is %d wide, not 140: %q", i+1, w, l)
+			break
+		}
+	}
 	mo.Update(workerMsg{Connected: false})
-	if v := mo.View(); !strings.Contains(v, "Mac offline") {
+	if v := mo.render(); !strings.Contains(v, "Mac offline") {
 		t.Fatalf("view:\n%s", v)
 	}
 }

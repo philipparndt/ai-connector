@@ -172,6 +172,17 @@ func TestSources(t *testing.T) {
 	if u := tmpl[0].URL(m, f); u != "https://art.example/api/huggingfaceml/hf/models/org/model/resolve/abc123/sub/config.json" || tmpl[0].Header.Get("Authorization") != "Bearer a" {
 		t.Fatalf("template: %s", u)
 	}
+	// a file from another repository: fetched from there, kept under its own path
+	g := File{Path: "tokenizer.json", From: &Origin{Repo: "pub/orig", Rev: "def456", Path: "compat/tokenizer.json"}}
+	if u := srcs[1].URL(m, g); u != "https://huggingface.co/pub/orig/resolve/def456/compat/tokenizer.json" {
+		t.Fatalf("hf, another repository: %s", u)
+	}
+	if u := tmpl[0].URL(m, g); u != "https://art.example/api/huggingfaceml/hf/models/pub/orig/resolve/def456/compat/tokenizer.json" {
+		t.Fatalf("template, another repository: %s", u)
+	}
+	if u := srcs[0].URL(m, g); !strings.HasSuffix(u, filepath.Join("models--pub--orig", "snapshots", "def456", "compat", "tokenizer.json")) {
+		t.Fatalf("hf cache, another repository: %s", u)
+	}
 	if none, err := Sources("none", nil); err != nil || len(none) != 0 {
 		t.Fatal("none")
 	}
@@ -221,5 +232,45 @@ func TestPinned(t *testing.T) {
 				t.Errorf("%s: %+v", m.Name, f)
 			}
 		}
+	}
+}
+
+// The Hugging Face source reads the token for every request: a token saved while the process runs (the setup page)
+// is the one the next download sends, not the one there was when the store was made.
+func TestHuggingFaceTokenReadPerRequest(t *testing.T) {
+	t.Setenv("HF_TOKEN", "")
+	t.Setenv("HUGGING_FACE_HUB_TOKEN", "")
+	p := filepath.Join(t.TempDir(), "token")
+	t.Setenv("HF_TOKEN_PATH", p)
+	os.WriteFile(p, []byte("hf_old"), 0o600)
+
+	m, files := testModel()
+	srv := newServer(t, files, "/org/model/")
+	src := HuggingFace()
+	src.URL = func(m Model, f File) string { return srv.URL + "/org/model/" + f.Path }
+	st := &Store{Dir: t.TempDir(), Sources: []Source{src}}
+	if _, err := st.Ensure(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.headers[0].Get("Authorization"); got != "Bearer hf_old" {
+		t.Fatalf("first token %q", got)
+	}
+
+	os.WriteFile(p, []byte("hf_new\n"), 0o600) // saved while it runs
+	os.RemoveAll(st.Dir)
+	if _, err := st.Ensure(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.headers[len(srv.headers)-1].Get("Authorization"); got != "Bearer hf_new" {
+		t.Fatalf("token after saving another %q", got)
+	}
+
+	os.Remove(p) // no token: no header (public models)
+	os.RemoveAll(st.Dir)
+	if _, err := st.Ensure(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.headers[len(srv.headers)-1].Get("Authorization"); got != "" {
+		t.Fatalf("header without a token %q", got)
 	}
 }

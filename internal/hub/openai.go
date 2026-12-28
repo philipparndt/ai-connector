@@ -25,9 +25,12 @@ var chatPoll = 5 * time.Second
 var feedSettle = time.Second
 
 type chatRequest struct {
-	Model               string          `json:"model"`
-	Messages            []chatMessage   `json:"messages"`
-	Stream              bool            `json:"stream"`
+	Model    string        `json:"model"`
+	Messages []chatMessage `json:"messages"`
+	Stream   bool          `json:"stream"`
+	Private  bool          `json:"private"` // a private job (private.go)
+	// PrivateSession: the private session the request is a round of (private_sessions.go; or the header)
+	PrivateSession      string          `json:"private_session"`
 	Temperature         *float64        `json:"temperature"`
 	TopP                *float64        `json:"top_p"`
 	PresencePenalty     *float64        `json:"presence_penalty"`
@@ -257,6 +260,20 @@ func (j *chatJob) usage() map[string]int {
 	return map[string]int{"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c}
 }
 
+// sessionCache is whether a private session's round continued the session's cache ("warm", "cold"; "" not said).
+func (j *chatJob) sessionCache() string {
+	v, _ := j.Stats["sessionCache"].(string)
+	return v
+}
+
+// sessionUsage is usage with the prompt tokens taken from the cache (a private session's round; OpenAI's
+// prompt_tokens_details.cached_tokens).
+func (j *chatJob) sessionUsage() map[string]any {
+	p, c := j.stat("promptTokens"), j.stat("tokens")
+	return map[string]any{"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c,
+		"prompt_tokens_details": map[string]int{"cached_tokens": j.stat("cachedTokens")}}
+}
+
 // toolCalls are the calls of the caller's tools, as OpenAI writes them (with index: the stream's form).
 func (j *chatJob) toolCalls() []map[string]any {
 	var out []map[string]any
@@ -301,6 +318,32 @@ type chatRun struct {
 	images bool   // the model takes images
 	owner  string // whose job it is: set on a claude-code model's job (run), "" for the others
 	since  int64
+	// private: a private job (private.go) — submitted and followed on a stream of its own (own), never the fleet's
+	private bool
+	own     *privateStream
+	// session: the private session the run is a round of (nil: none) and what its answer says of it
+	session *runSession
+	// elsewhere: for a private session's round whose worker cannot be reached, another worker and the session's id
+	// there (private_sessions.go: the round runs without the cache rather than fail); nil: none
+	elsewhere func(gone *node) (*node, string)
+}
+
+// runSession is a private session's round as its answer tells it: the session's id (the one to name next), whether
+// it is new for an id the hub did not know, and whether the worker continued the session's cache ("warm"/"cold",
+// "" not said: a backend that does not keep one).
+type runSession struct {
+	id      string
+	renewed bool
+	cache   string
+}
+
+// view is what the answer says of the session (the first chunk: no cache state yet).
+func (rs *runSession) view(cache string) map[string]any {
+	v := map[string]any{"id": rs.id, "renewed": rs.renewed}
+	if cache != "" {
+		v["cache"] = cache
+	}
+	return v
 }
 
 // start submits the job to the worker: its id and state ("queued", "running" …). The submission is not cut short
@@ -345,8 +388,11 @@ func (s *Server) submitChat(n *node, job map[string]any) (string, string, *apiEr
 	return j.ID, j.State, nil
 }
 
-// get asks the worker for the job.
+// get asks the worker for the job (a private job: as its own stream had it last).
 func (c *chatRun) get(ctx context.Context) (*chatJob, error) {
+	if c.own != nil {
+		return c.own.job()
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var j chatJob
@@ -392,12 +438,31 @@ func (c *chatRun) run(ctx context.Context, feed *jobFeed, job map[string]any, h 
 	if c.owner != "" {
 		job["owner"] = c.owner
 	}
-	id, state, e := c.s.startChat(ctx, c.n, job)
+	var id, state string
+	var e *apiError
+	if c.private {
+		// its content comes on the answer of its submission only: that stream is the feed
+		job["private"] = true
+		var unreached bool
+		c.own, id, state, e, unreached = c.s.startPrivateAt(c.n, job)
+		if unreached && c.elsewhere != nil && ctx.Err() == nil {
+			if n, sid := c.elsewhere(c.n); n != nil {
+				c.n = n
+				job["privateSession"] = sid
+				c.own, id, state, e = c.s.startPrivate(c.n, job)
+			}
+		}
+		if e == nil {
+			defer c.own.close()
+			feed = c.own.feed
+		}
+	} else if id, state, e = c.s.startChat(ctx, c.n, job); e == nil {
+		feed.setJob(id)
+	}
 	if e != nil {
 		return nil, e
 	}
 	c.id = id
-	feed.setJob(id)
 	if h.started != nil {
 		h.started()
 	}
@@ -490,6 +555,11 @@ func (c *chatRun) follow(ctx context.Context, feed *jobFeed, state string, onTex
 			for _, data := range feed.take() {
 				if handle(data) {
 					return c.get(ctx)
+				}
+			}
+			if c.own != nil { // a private job's stream that broke: nothing more can come
+				if _, err := c.own.job(); err != nil {
+					return nil, err
 				}
 			}
 		case <-poll.C:
@@ -606,11 +676,40 @@ func (s *Server) v1Chat(w http.ResponseWriter, r *http.Request) {
 		badRequest("model is missing").openAI(w)
 		return
 	}
-	if _, e := req.job(""); e != nil { // a bad request is told before a worker is looked for
+	if j, e := req.job(""); e != nil { // a bad request is told before a worker is looked for
 		e.openAI(w)
 		return
+	} else if req.Private && jobHasImages(j) {
+		privateRefusal("a private request takes no images (they would be kept as files on the worker)").openAI(w)
+		return
 	}
-	run, e := s.placeChat(r.Context(), req.Model, chatFor{userOf(r), viaOf(r)})
+	if h := strings.TrimSpace(r.Header.Get(privateSessionHeader)); h != "" && req.PrivateSession == "" {
+		req.PrivateSession = h
+	}
+	var sess *sessionUse // a round of a private session (private_sessions.go)
+	if req.PrivateSession != "" {
+		if !req.Private {
+			badRequest("private_session: a private session takes private requests only (\"private\": true)").openAI(w)
+			return
+		}
+		var e *apiError
+		if sess, e = s.privSessions.use(sessionOwner(r), strings.TrimSpace(req.PrivateSession)); e != nil {
+			e.openAI(w)
+			return
+		}
+		defer s.privSessions.done(sess)
+	}
+	var run *chatRun
+	var e *apiError
+	if req.Private {
+		prefer := ""
+		if sess != nil {
+			prefer = sess.node
+		}
+		run, e = s.placePrivate(r.Context(), req.Model, prefer)
+	} else {
+		run, e = s.placeChat(r.Context(), req.Model, chatFor{userOf(r), viaOf(r)})
+	}
 	if e != nil {
 		e.openAI(w)
 		return
@@ -623,8 +722,24 @@ func (s *Server) v1Chat(w http.ResponseWriter, r *http.Request) {
 	if c, ok := clientOf(r); ok {
 		job["client"], job["clientId"] = c.Name, c.ID
 	}
-	feed := s.fleet.followJob() // before the job exists: none of its events is missed
-	defer feed.close()
+	if sess != nil { // the session's id on the worker it goes to: its cache there (sticky)
+		job["privateSession"] = s.privSessions.bind(sess, run.n)
+		job["privateSessionIdle"] = int(sess.idle.Seconds())
+		run.session = &runSession{id: sess.id, renewed: sess.renewed}
+		run.elsewhere = func(gone *node) (*node, string) {
+			n, e := s.placePrivateExcept(r.Context(), run.model, gone.id)
+			if e != nil {
+				return nil, ""
+			}
+			return n, s.privSessions.bind(sess, n)
+		}
+		w.Header().Set(privateSessionHeader, sess.id)
+	}
+	var feed *jobFeed
+	if !run.private { // (a private job is followed on its own stream, run)
+		feed = s.fleet.followJob() // before the job exists: none of its events is missed
+		defer feed.close()
+	}
 	if req.Stream {
 		run.stream(w, r, feed, job, req.maxTokens())
 		return
@@ -663,11 +778,21 @@ func (s *Server) v1Chat(w http.ResponseWriter, r *http.Request) {
 			msg["content"] = nil
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"id": run.id, "object": "chat.completion", "created": run.since, "model": run.model,
 		"choices": []map[string]any{{"index": 0, "message": msg, "finish_reason": j.finishReason(req.maxTokens())}},
 		"usage":   j.usage(),
-	})
+	}
+	if run.private { // the confirmation: a server that does not know private requests sends neither
+		w.Header().Set(privateHeader, "1")
+		w.Header().Set("Cache-Control", "no-store")
+		out["private"] = true
+	}
+	if run.session != nil {
+		out["private_session"] = run.session.view(j.sessionCache())
+		out["usage"] = j.sessionUsage()
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // stream answers as server-sent events, chunk by chunk.
@@ -678,6 +803,10 @@ func (c *chatRun) stream(w http.ResponseWriter, r *http.Request, feed *jobFeed, 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
+	if c.private { // the confirmation (also in the first chunk): the request is run as a private job, or fails
+		w.Header().Set(privateHeader, "1")
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	flush := func() {
 		if fl != nil {
 			fl.Flush()
@@ -708,8 +837,27 @@ func (c *chatRun) stream(w http.ResponseWriter, r *http.Request, feed *jobFeed, 
 		}
 	}}
 	j, e := c.run(r.Context(), feed, job, chatHooks{
-		started: func() { send(chunk(map[string]any{"role": "assistant", "content": ""}, nil)) },
-		text:    sp.write,
+		started: func() {
+			first := chunk(map[string]any{"role": "assistant", "content": ""}, nil)
+			if c.private {
+				first["private"] = true
+			}
+			if c.session != nil {
+				first["private_session"] = c.session.view("")
+			}
+			send(first)
+		},
+		text: sp.write,
+		event: func(typ, _ string, data map[string]any) {
+			// a private session's round says at its start whether it continues the session's cache: a chunk of its
+			// own with an empty delta (for the client's progress)
+			if cache, _ := data["sessionCache"].(string); c.session != nil && typ == "stats" && cache != "" {
+				c.session.cache = cache
+				ch := chunk(map[string]any{}, nil)
+				ch["private_session"] = c.session.view(cache)
+				send(ch)
+			}
+		},
 		tick: func(string) {
 			io.WriteString(w, ": ping\n\n") // while it waits in the queue or loads its model
 			flush()
@@ -732,6 +880,10 @@ func (c *chatRun) stream(w http.ResponseWriter, r *http.Request, feed *jobFeed, 
 	}
 	last := chunk(delta, j.finishReason(limit))
 	last["usage"] = j.usage()
+	if c.session != nil {
+		last["usage"] = j.sessionUsage()
+		last["private_session"] = c.session.view(j.sessionCache())
+	}
 	send(last)
 	io.WriteString(w, "data: [DONE]\n\n")
 	flush()

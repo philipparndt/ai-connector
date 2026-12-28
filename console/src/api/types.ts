@@ -21,6 +21,8 @@ export interface Job {
   worker?: { id: string; name: string };
   /** The client token's name when an application submitted it (docs/api.md). */
   client?: string;
+  /** A private job (docs/api.md "Private jobs"): redacted — no request content, no answer; gone when it ends. */
+  private?: boolean;
   request?: { title?: string; prompt?: string; text?: string; messages?: { Role: string; Content: string }[] };
 }
 

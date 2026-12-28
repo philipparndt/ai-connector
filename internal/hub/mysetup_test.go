@@ -43,7 +43,7 @@ func TestMySetup(t *testing.T) {
 			t.Fatalf("model %+v", m)
 		}
 	}
-	if !rec["qwen3.6-35b-a3b"] || rec["qwen3.5-4b"] {
+	if !rec["qwen4-35b-a3b"] || rec["qwen3.5-4b"] {
 		t.Fatalf("recommended %v", rec)
 	}
 

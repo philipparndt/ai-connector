@@ -23,6 +23,8 @@ type Runtime struct {
 type servedModel struct {
 	*Runtime
 	Model string
+	// thinking turns thinking on or off in a chat's request (nil: chat_template_kwargs)
+	thinking func(body map[string]any, think bool)
 }
 
 // KnownRuntimes are looked for on this machine when nothing else is configured.

@@ -179,8 +179,11 @@ func (b *OpenAIBackend) chat(ctx context.Context, m *Model, r Request, emit Emit
 	body := map[string]any{
 		"model": m.served.Model, "messages": toOpenAI(withNow(r.Messages, time.Now())), "stream": true,
 		"stream_options": map[string]any{"include_usage": true},
-		// thinking on or off: Qwen-style templates (llama.cpp, vLLM; others ignore it)
-		"chat_template_kwargs": map[string]any{"enable_thinking": r.Think},
+	}
+	if m.served.thinking != nil {
+		m.served.thinking(body, r.Think)
+	} else { // Qwen-style templates (llama.cpp, vLLM; others ignore it)
+		body["chat_template_kwargs"] = map[string]any{"enable_thinking": r.Think}
 	}
 	if r.Temperature > 0 {
 		body["temperature"] = r.Temperature

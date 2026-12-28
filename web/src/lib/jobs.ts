@@ -2,6 +2,7 @@ import { toast } from "sonner";
 import { api, errorText, NoWorkerError } from "@/api/client";
 import type { Job, Request } from "@/api/types";
 import { isActive, useApp } from "@/store/app";
+import { pickHelper } from "./helperModel";
 import { local } from "./storage";
 
 /** Submits one request per model ("Create 2 versions"); puts the jobs into the store; returns them. */
@@ -78,9 +79,7 @@ export function setHelperModel(id: string) {
   local.set("helperModel", id);
 }
 
-/** The chat model used for helpers (Enhance, song writing): the remembered one, else a downloaded one. */
+/** The chat model used for helpers (Enhance, song writing): the remembered one, else a downloaded one, never OpenRouter's by itself. */
 export function helperModel(): string | undefined {
-  const models = useApp.getState().models.filter((m) => m.kind === "chat");
-  const pick = local.get<string | undefined>("helperModel", undefined);
-  return models.find((m) => m.id === pick)?.id ?? models.find((m) => m.here)?.id ?? models[0]?.id;
+  return pickHelper(useApp.getState().models, local.get<string | undefined>("helperModel", undefined));
 }

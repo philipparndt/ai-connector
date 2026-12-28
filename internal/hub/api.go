@@ -33,6 +33,10 @@ func (s *Server) clientAPI(mux *http.ServeMux) {
 	api.HandleFunc("GET /v1/models", s.v1Models)
 	api.HandleFunc("POST /v1/embeddings", s.v1Embeddings)
 	api.HandleFunc("POST /v1/chat/completions", s.v1Chat)
+	api.HandleFunc("POST /v1/private-sessions", s.v1OpenPrivateSession) // private_sessions.go
+	api.HandleFunc("DELETE /v1/private-sessions/{id}", s.v1EndPrivateSession)
+	api.HandleFunc("POST /v1/messages", s.v1Messages) // Anthropic's (anthropic.go)
+	api.HandleFunc("POST /v1/messages/count_tokens", s.v1CountTokens)
 	api.HandleFunc("POST /v1/systemone", s.layaClassify)
 	api.HandleFunc("POST /v1/classify", s.v1Classify)
 	api.HandleFunc("POST /embed", s.teiEmbed)
@@ -158,6 +162,11 @@ func findModel(models []fleetModel, name string) (fleetModel, bool) {
 
 // place picks the worker for a model of a kind: one that lists it (preferring one that has it loaded, see choose).
 func (s *Server) place(ctx context.Context, name, kind string) (*node, catalogModel, *apiError) {
+	return s.placeAmong(ctx, name, kind, nil)
+}
+
+// placeAmong is place among the workers narrow leaves for the model (nil: all of them).
+func (s *Server) placeAmong(ctx context.Context, name, kind string, narrow func([]*node, catalogModel) ([]*node, *apiError)) (*node, catalogModel, *apiError) {
 	routed, _ := s.fleet.pick(ctx)
 	if len(routed) == 0 {
 		return nil, catalogModel{}, &apiError{http.StatusServiceUnavailable, "no_worker", "no worker is connected"}
@@ -173,7 +182,14 @@ func (s *Server) place(ctx context.Context, name, kind string) (*node, catalogMo
 	if m.Kind != kind {
 		return nil, m, badRequest("%s is a %s model, this endpoint takes a %s model", m.ID, m.Kind, kind)
 	}
-	n, ok := choose(routed, s.fleet.primary(routed), m, true, nil)
+	prim := s.fleet.primary(routed)
+	if narrow != nil {
+		var e *apiError
+		if routed, e = narrow(routed, m); e != nil {
+			return nil, m, e
+		}
+	}
+	n, ok := choose(routed, prim, m, true, nil)
 	if !ok {
 		return nil, m, &apiError{http.StatusConflict, "no_worker",
 			fmt.Sprintf("no connected worker has enough memory for %s (needs ~%d GB)", m.ID, int(math.Ceil(needGB(m))))}
@@ -274,7 +290,9 @@ func float32Base64(v []float32) string {
 func (s *Server) v1Models(w http.ResponseWriter, r *http.Request) {
 	routed, _ := s.fleet.pick(r.Context())
 	data := []map[string]any{}
-	for _, m := range fleetModels(routed) {
+	models := fleetModels(routed)
+	def, _ := defaultChat(models)
+	for _, m := range models {
 		if m.Kind != "chat" && m.Kind != "embed" && m.Kind != "classify" {
 			continue
 		}
@@ -283,9 +301,17 @@ func (s *Server) v1Models(w http.ResponseWriter, r *http.Request) {
 			names[i] = n.name
 		}
 		e := map[string]any{"id": m.ID, "object": "model", "created": 0, "owned_by": "ai-connector",
-			"kind": m.Kind, "workers": names}
+			"kind": m.Kind, "workers": names,
+			// whether a private request for it would be taken now (private.go), and where it runs
+			"private": len(privateNodes(m.workers, m.ID)) > 0}
+		if loc := locationOf(m.catalogModel); loc != "" {
+			e["location"] = loc
+		}
 		if m.Kind == "chat" {
 			e["images"] = m.Images
+			if m.ID == def.ID {
+				e["default"] = true // the default chat model (defaultChat)
+			}
 		}
 		data = append(data, e)
 	}

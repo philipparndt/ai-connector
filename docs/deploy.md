@@ -260,3 +260,37 @@ it with `kubectl -n ai-connector delete pvc ai-connector-data` to really start o
   pnpm build` in `web/` and `console/`, the chart.
 - `.github/workflows/server-image.yml` — on a `server-v*` tag: the multi-arch image to Docker Hub
   (`:<version>` and `:latest`) and a GitHub release.
+
+## A worker in the cluster
+
+The Dockerfile's target `worker` is the worker program as an image of its own (`docker build --target worker`), for
+models that run elsewhere: it offers none of the built-in ones (`MLXLAB_BUILTIN=none`: no embedder, no classifier, so
+nothing is downloaded or held in memory) and looks for no local runtimes. With OpenRouter it needs
+`MLXLAB_HUB=http://<the server's service>:8080`, `MLXLAB_WORKER_TOKEN` (the server's shared token, from its Secret),
+`MLXLAB_OPENROUTER_KEY`, and an emptyDir at `/state`.
+
+## One program on a Raspberry Pi
+
+Without Kubernetes, `ai-connector local --lan` is the server and its one worker in one process: enough for a Pi that
+passes chats on to OpenRouter (README, "OpenRouter") and answers the other computers of the network on port 8485. It
+needs a 64-bit system with glibc (Raspberry Pi OS 64-bit).
+
+On the Mac (the Go build needs no cgo; `make web console` once before, for the web apps):
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o bin/ai-connector-linux-arm64 ./cmd/ai-connector
+scp bin/ai-connector-linux-arm64 user@pi.lan:ai-connector
+```
+
+On the Pi:
+
+```sh
+mkdir -p ~/.config/mlxlab
+(umask 077; read -rsp 'OpenRouter key: ' k; printf %s "$k" > ~/.config/mlxlab/openrouter-key)
+./ai-connector local --lan --install       # a systemd user unit
+sudo loginctl enable-linger "$USER"        # it runs without anyone logged in
+./ai-connector local --print-token         # the token for an app; or link the app with a PIN
+journalctl --user -u ai-connector-local    # its addresses and the console password
+```
+
+Apps use `http://pi.lan:8485/v1` with that token. The connection is plain HTTP: for the home network, not the internet.

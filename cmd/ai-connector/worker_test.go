@@ -255,6 +255,21 @@ func TestSetupState(t *testing.T) {
 	}
 }
 
+// MLXLAB_BUILTIN=none: a worker that only passes on what runs elsewhere has none of the built-in models.
+func TestSetupNoBuiltin(t *testing.T) {
+	t.Setenv("MLXLAB_RUNTIMES", "none")
+	t.Setenv("MLXLAB_BUILTIN", "none")
+	t.Setenv("PATH", t.TempDir()) // no Claude Code
+	root := t.TempDir()
+	if cat, _ := setup(root, root); len(cat.List()) != 0 {
+		t.Errorf("%d models, first %+v", len(cat.List()), cat.List()[0])
+	}
+	t.Setenv("MLXLAB_BUILTIN", "")
+	if cat, _ := setup(root, root); cat.Find("qwen3-embedding-0.6b") == nil {
+		t.Error("no embedder by default")
+	}
+}
+
 func TestIdleSettings(t *testing.T) {
 	defer func(i string, p []string) { idleUnload, pinned = i, p }(idleUnload, pinned)
 	idleUnload, pinned = "", nil

@@ -3,6 +3,8 @@ package llm
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/philipparndt/ai-connector/internal/pyjson"
@@ -32,10 +34,13 @@ type Tool struct {
 }
 
 // Render writes the conversation the way the model's chat template does (Qwen3's with format "json", Qwen3.5/3.6's
-// with "xml"), followed by the start of the assistant's answer. think=false opens the answer with an empty thought
+// with "xml", Qwen4's with "qwen4"), followed by the start of the assistant's answer. think=false opens the answer with an empty thought
 // (enable_thinking=false): the model answers at once.
 func Render(format string, msgs []Message, tools []Tool, think bool) string {
-	if format == "xml" {
+	switch format {
+	case "qwen4":
+		return renderQwen4(msgs, tools, think)
+	case "xml":
 		return renderQwen35(msgs, tools, think)
 	}
 	return renderQwen3(msgs, tools, think)
@@ -238,4 +243,119 @@ func renderQwen3(msgs []Message, tools []Tool, think bool) string {
 		b.WriteString("<think>\n\n</think>\n\n")
 	}
 	return b.String()
+}
+
+// renderQwen4 is Qwen4's chat template (tokenizer-compat/chat_template.jinja of Qwen/Qwen4-35B-A3B): a first system
+// turn with the reasoning effort ("high" when thinking, else "off") and the tools; every system message in its
+// place; the reasoning of every assistant turn kept (preserve_thinking); tool results in turns of their own, a run of
+// them in the order of the calls when every one names its call.
+func renderQwen4(msgs []Message, tools []Tool, think bool) string {
+	var b strings.Builder
+	effort := "off"
+	if think {
+		effort = "high"
+	}
+	b.WriteString("<|im_start|>system\nReasoning effort is set to " + effort + ".")
+	if len(tools) > 0 {
+		b.WriteString("\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n")
+		for _, t := range tools {
+			b.WriteString(toolJSON(t) + "\n")
+		}
+		b.WriteString("</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>")
+	}
+	b.WriteString("<|im_end|>\n")
+	for _, m := range orderToolResults(msgs) {
+		switch m.Role {
+		case "system", "developer", "user":
+			role := m.Role
+			if role == "developer" {
+				role = "system"
+			}
+			b.WriteString("<|im_start|>" + role + "\n" + m.Content + "<|im_end|>\n")
+		case "assistant":
+			reasoning, rest := splitThought(m.Content)
+			reasoning, rest = strings.TrimSpace(reasoning), strings.TrimSpace(rest)
+			b.WriteString("<|im_start|>assistant\n<think>")
+			if effort == "off" && reasoning == "" {
+				b.WriteString("</think>")
+			} else {
+				b.WriteString(reasoning + "</think>")
+			}
+			b.WriteString(rest)
+			for _, tc := range m.ToolCalls {
+				b.WriteString("<tool_call>\n<function=" + tc.Name + ">\n")
+				for _, kv := range argsInOrder(tc.Arguments) {
+					var name string
+					_ = json.Unmarshal(kv[0], &name)
+					b.WriteString("<parameter=" + name + ">\n")
+					var s string
+					if json.Unmarshal(kv[1], &s) == nil {
+						b.WriteString(s)
+					} else if v, err := pyjson.Marshal(kv[1]); err == nil {
+						b.WriteString(v)
+					}
+					b.WriteString("\n</parameter>\n")
+				}
+				b.WriteString("</function>\n</tool_call>")
+			}
+			b.WriteString("<|im_end|>\n")
+		case "tool":
+			b.WriteString("<|im_start|>tool\n" + m.Content + "\n<|im_end|>\n")
+		}
+	}
+	b.WriteString("<|im_start|>assistant\n<think>")
+	if !think {
+		b.WriteString("</think>")
+	}
+	return b.String()
+}
+
+// orderToolResults puts each run of tool results in the order of the calls of the assistant turn before it — when
+// every result of the run names one of those calls; else the run stays as it is (Qwen4's template).
+func orderToolResults(msgs []Message) []Message {
+	out := make([]Message, 0, len(msgs))
+	var calls []string
+	for i := 0; i < len(msgs); {
+		m := msgs[i]
+		if m.Role != "tool" {
+			if m.Role == "assistant" {
+				calls = calls[:0]
+				for _, tc := range m.ToolCalls {
+					if tc.ID != "" {
+						calls = append(calls, tc.ID)
+					}
+				}
+			}
+			out = append(out, m)
+			i++
+			continue
+		}
+		j := i
+		for j < len(msgs) && msgs[j].Role == "tool" {
+			j++
+		}
+		run := append([]Message(nil), msgs[i:j]...)
+		pos := make([]int, len(run))
+		resolved := true
+		for k, r := range run {
+			pos[k] = slices.Index(calls, r.ToolCallID)
+			if r.ToolCallID == "" || pos[k] < 0 {
+				resolved = false
+			}
+		}
+		if resolved {
+			idx := make([]int, len(run))
+			for k := range idx {
+				idx[k] = k
+			}
+			sort.SliceStable(idx, func(a, b int) bool { return pos[idx[a]] < pos[idx[b]] })
+			for _, k := range idx {
+				out = append(out, run[k])
+			}
+		} else {
+			out = append(out, run...)
+		}
+		i = j
+	}
+	return out
 }

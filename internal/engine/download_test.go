@@ -171,7 +171,7 @@ func TestSetupModelsRecommended(t *testing.T) {
 		mem        int64
 		chat, flux bool
 		want       string
-	}{{64 * gb, true, true, "qwen3.6-35b-a3b"}, {96 * gb, true, true, "qwen3.6-35b-a3b"}, {32 * gb, true, true, "qwen3.5-9b"},
+	}{{64 * gb, true, true, "qwen4-35b-a3b"}, {96 * gb, true, true, "qwen4-35b-a3b"}, {32 * gb, true, true, "qwen3.5-9b"},
 		{48 * gb, true, true, "qwen3.5-9b"}, {16 * gb, true, false, "qwen3.5-4b"}, {8 * gb, true, false, "qwen3.5-4b"}} {
 		got := ""
 		for _, m := range d.Models(context.Background(), x.mem, false) {
@@ -382,5 +382,31 @@ func TestPlanAnySource(t *testing.T) {
 	plan, err := dl.plan(context.Background(), m)
 	if err != nil || len(plan) != 1 || len(plan[0].Files) != 1 || plan[0].Files[0].Path != "m-Q4.gguf" || !Downloadable(m) {
 		t.Fatalf("%+v %v", plan, err)
+	}
+}
+
+// A refused download is a licence to accept only when Hugging Face's access check says so; with access (or no answer)
+// the refusal itself is told, not a licence the model may not even have.
+func TestDownloadsGatedExplainsTheRefusal(t *testing.T) {
+	access := map[string]int{"x/open": 200, "x/closed": 403, "x/odd": 500}
+	hfToken(t, "hf_abc", func(repo string) int { return access[repo] })
+	d := &Downloads{Catalog: &Catalog{}, Store: &models.Store{Dir: t.TempDir()}}
+	cause := errors.New("config.json of x/open could not be fetched (huggingface.co: HTTP 401)")
+	ctx := context.Background()
+
+	err := d.gated(ctx, &Model{ID: "open", Name: "Open", repo: "x/open"}, cause)
+	var n *needError
+	if errors.As(err, &n) || !errors.Is(err, cause) || !strings.Contains(err.Error(), "has access") {
+		t.Fatalf("access granted: %v", err)
+	}
+	if err := d.gated(ctx, &Model{ID: "odd", Name: "Odd", repo: "x/odd"}, cause); errors.As(err, &n) || !errors.Is(err, cause) {
+		t.Fatalf("no answer: %v", err)
+	}
+	if err := d.gated(ctx, &Model{ID: "closed", Name: "Closed", repo: "x/closed", Gated: true}, cause); !errors.As(err, &n) || n.need != NeedLicence {
+		t.Fatalf("licence not accepted: %v", err)
+	}
+	hfToken(t, "", nil)
+	if err := d.gated(ctx, &Model{ID: "closed", Name: "Closed", repo: "x/closed", Gated: true}, cause); !errors.As(err, &n) || n.need != NeedToken {
+		t.Fatalf("no token: %v", err)
 	}
 }

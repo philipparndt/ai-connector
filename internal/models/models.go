@@ -28,6 +28,24 @@ type File struct {
 	Size    int64
 	SHA256  string
 	GitSHA1 string `json:",omitempty"` // instead of SHA256: git's blob hash (the small files of a Hugging Face listing)
+	// From: a file the model's repository lacks, fetched from another repository at its commit (e.g. the tokenizer of
+	// the model's original publisher) and kept under Path
+	From *Origin `json:",omitempty"`
+}
+
+// Origin is a file of another repository.
+type Origin struct {
+	Repo string `json:"repo"`
+	Rev  string `json:"rev"`
+	Path string `json:"path"`
+}
+
+// origin is the repository, commit and path a file is fetched from.
+func (f File) origin(m Model) (repo, rev, path string) {
+	if f.From != nil {
+		return f.From.Repo, f.From.Rev, f.From.Path
+	}
+	return m.Repo, m.Rev, f.Path
 }
 
 // Model is a set of files at one revision of a Hugging Face repository.
@@ -75,16 +93,17 @@ type Source struct {
 	Name   string
 	URL    func(m Model, f File) string
 	Header http.Header
+	// Token, when set, gives the bearer token for each request, read when the request is made: a token saved while
+	// the process runs (the setup page, `hf auth login`) is used from the next request on.
+	Token func() string
 }
 
-// HuggingFace is the public source.
+// HuggingFace is the public source. The token (gated models; higher rate limits) is read for every request, not
+// once: a store lives as long as the process, and a token kept from its start goes stale when another is saved.
 func HuggingFace() Source {
-	h := http.Header{}
-	if tok := HFToken(); tok != "" {
-		h.Set("Authorization", "Bearer "+tok) // gated models; higher rate limits
-	}
-	return Source{Name: "huggingface.co", Header: h, URL: func(m Model, f File) string {
-		return "https://huggingface.co/" + m.Repo + "/resolve/" + m.Rev + "/" + escapePath(f.Path)
+	return Source{Name: "huggingface.co", Token: HFToken, URL: func(m Model, f File) string {
+		repo, rev, p := f.origin(m)
+		return "https://huggingface.co/" + repo + "/resolve/" + rev + "/" + escapePath(p)
 	}}
 }
 
@@ -100,7 +119,8 @@ func HFCache() Source {
 		}
 	}
 	return Source{Name: "the local Hugging Face cache", URL: func(m Model, f File) string {
-		return "file://" + filepath.Join(dir, "models--"+strings.ReplaceAll(m.Repo, "/", "--"), "snapshots", m.Rev, filepath.FromSlash(f.Path))
+		repo, rev, p := f.origin(m)
+		return "file://" + filepath.Join(dir, "models--"+strings.ReplaceAll(repo, "/", "--"), "snapshots", rev, filepath.FromSlash(p))
 	}}
 }
 
@@ -121,11 +141,12 @@ func Mirror(spec string, header []string) (Source, error) {
 	}
 	tmpl := strings.Contains(spec, "{")
 	return Source{Name: u.Host, Header: h, URL: func(m Model, f File) string {
+		repo, rev, p := f.origin(m)
 		if tmpl {
-			r := strings.NewReplacer("{repo}", escapePath(m.Repo), "{rev}", m.Rev, "{path}", escapePath(f.Path))
+			r := strings.NewReplacer("{repo}", escapePath(repo), "{rev}", rev, "{path}", escapePath(p))
 			return r.Replace(spec)
 		}
-		return strings.TrimRight(spec, "/") + "/" + escapePath(m.Repo) + "/" + escapePath(f.Path)
+		return strings.TrimRight(spec, "/") + "/" + escapePath(repo) + "/" + escapePath(p)
 	}}, nil
 }
 
@@ -366,6 +387,11 @@ func open(ctx context.Context, client *http.Client, src Source, u string, from i
 	}
 	for k, v := range src.Header {
 		req.Header[k] = v
+	}
+	if src.Token != nil {
+		if t := src.Token(); t != "" {
+			req.Header.Set("Authorization", "Bearer "+t)
+		}
 	}
 	if from > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))

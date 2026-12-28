@@ -168,9 +168,14 @@ function JobRow({ j }: { j: Job }) {
             {j.model}
           </span>
           <span className="shrink-0 rounded bg-muted px-1.5 text-[11px] text-muted-foreground">{j.kind}</span>
+          {j.private && (
+            <span className="shrink-0 rounded bg-muted px-1.5 text-[11px] text-muted-foreground" title={t("Private: its content goes only to the app that sent it and is not kept.")}>
+              {t("private")}
+            </span>
+          )}
         </div>
-        <div className="truncate text-xs text-muted-foreground" title={jobTitle(j)}>
-          {j.state === "failed" && j.error ? <span className="text-destructive">{j.error}</span> : j.status && isActive(j) ? j.status : jobTitle(j)}
+        <div className="truncate text-xs text-muted-foreground" title={j.private ? undefined : jobTitle(j)}>
+          {j.state === "failed" && j.error ? <span className="text-destructive">{j.error}</span> : j.status && isActive(j) ? j.status : j.private ? t("Private: its content goes only to the app that sent it and is not kept.") : jobTitle(j)}
         </div>
         {j.state === "running" && p !== undefined && (
           <div className="mt-1 h-1 overflow-hidden rounded bg-muted">

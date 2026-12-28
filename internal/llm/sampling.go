@@ -7,6 +7,10 @@ import (
 	"strings"
 )
 
+// MaxPromptTokens is the longest conversation the built-in model takes (the prompt, in tokens): what Claude Code is
+// told the context window is (ai-connector claude).
+const MaxPromptTokens = 65536
+
 // Options steer a generation. The zero value is greedy decoding (the guard's judge wants exactly that); a chat
 // takes the model's defaults (Engine.Defaults) and changes what the request sets.
 type Options struct {
@@ -21,6 +25,9 @@ type Options struct {
 	// RepetitionPenalty divides a positive logit (multiplies a negative one) of every token already written in this
 	// answer (1 or 0: off). Unlike transformers it does not count the prompt's tokens.
 	RepetitionPenalty float32 `json:"repetitionPenalty"`
+	// Cache: the prompt cache the generation reads and keeps its state in (promptcache.go): CacheShared, CacheNone
+	// or a private session's (SessionCache)
+	Cache string `json:"-"`
 }
 
 // penalised: the sampler keeps the answer's tokens (the presence mask).

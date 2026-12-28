@@ -227,11 +227,12 @@ func (l *Library) write() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(l.path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
 		return err
 	}
 	tmp := l.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	_ = os.Remove(tmp)                                  // WriteFile keeps the mode of a file that is there
+	if err := os.WriteFile(tmp, b, 0o600); err != nil { // the user's prompts: theirs only
 		return err
 	}
 	return os.Rename(tmp, l.path)

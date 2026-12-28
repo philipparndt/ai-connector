@@ -277,7 +277,8 @@ func (s *Store) linkFromHFCache(m Model, f File, dst string) bool {
 	if hub == "" {
 		return false
 	}
-	blob := filepath.Join(hub, "models--"+strings.ReplaceAll(m.Repo, "/", "--"), "blobs", f.SHA256)
+	repo, _, _ := f.origin(m)
+	blob := filepath.Join(hub, "models--"+strings.ReplaceAll(repo, "/", "--"), "blobs", f.SHA256)
 	st, err := os.Stat(blob)
 	if err != nil || st.Size() != f.Size {
 		return false

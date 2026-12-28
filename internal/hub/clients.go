@@ -199,19 +199,29 @@ func clientMay(r *http.Request) bool {
 	return false
 }
 
-// requireAPI guards the client APIs (/v1/*, /embed): a client token or a device token, else an OpenAI-shaped 401.
+// requireAPI guards the client APIs (/v1/*, /embed): a client token or a device token, else an OpenAI-shaped 401
+// (Anthropic-shaped for /v1/messages). The token may also come as x-api-key, as the Anthropic SDKs send it.
 func (s *Server) requireAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if c, ok := uplinkClient(r); ok { // a request through an uplink acts as its client (uplinks.go)
 			next.ServeHTTP(w, withClient(r, c))
 			return
 		}
-		if c, ok := s.clients.lookup(bearer(r)); ok {
+		key := strings.TrimSpace(r.Header.Get("X-Api-Key"))
+		tok, devTok := bearer(r), tokenOf(r)
+		if tok == "" && key != "" {
+			tok, devTok = key, key
+		}
+		if c, ok := s.clients.lookup(tok); ok {
 			next.ServeHTTP(w, withClient(r, c))
 			return
 		}
-		if dev, ok := s.devices.lookup(tokenOf(r)); ok {
+		if dev, ok := s.devices.lookup(devTok); ok {
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, dev)))
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/v1/messages") {
+			(&apiError{http.StatusUnauthorized, "", "a client token (x-api-key or Authorization: Bearer aic_…) is needed"}).anthropic(w)
 			return
 		}
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]any{

@@ -28,7 +28,7 @@ const (
 
 // Generator is the chat model: it continues a rendered prompt and streams the text.
 type Generator interface {
-	// Format is the model's tool-call format: "json" (Qwen3) or "xml" (Qwen3.5/3.6), see llm.Render.
+	// Format is the model's prompt and tool-call format: "json" (Qwen3), "xml" (Qwen3.5/3.6) or "qwen4", see llm.Render.
 	Format() string
 	Generate(ctx context.Context, prompt string, onText func(string)) error
 }

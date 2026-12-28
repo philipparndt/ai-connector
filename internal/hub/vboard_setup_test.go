@@ -139,7 +139,7 @@ func startSetupMac(t *testing.T, base, token string, extra ...*engine.Model) *se
 	t.Helper()
 	ms := []*engine.Model{
 		{ID: "qwen3.5-4b", Name: "Qwen3.5 4B", Kind: engine.Chat, Backend: "vbchat", Size: 3 * gib},
-		{ID: "qwen3.6-35b-a3b", Name: "Qwen3.6", Kind: engine.Chat, Backend: "vbchat", Size: 20 * gib},
+		{ID: "qwen4-35b-a3b", Name: "Qwen4", Kind: engine.Chat, Backend: "vbchat", Size: 20 * gib},
 		{ID: "qwen3-embedding-0.6b", Name: "Embedder", Kind: engine.Embed, Backend: "vbtext", Size: gib},
 		{ID: "laya-typed-decisions", Name: "Laya", Kind: engine.Classify, Backend: "vbtext", Size: gib},
 		{ID: "flux2-klein-9b", Name: "FLUX.2 [klein] 9B", Kind: engine.Image, Backend: "vbchat", Size: 35 * gib, Gated: true,
@@ -213,7 +213,7 @@ func TestVboardSetupDownloads(t *testing.T) {
 	}
 	waitState(t, base, device, c.ID, "connected")
 
-	// the model list: everything of the setup's kinds, with the worker; the chat model for 64 GB recommended
+	// the model list: everything of the setup's kinds, with the worker; the chat model for 64 GB (Qwen4) recommended
 	b.send(t, `{"type":"models","id":"d_1"}`)
 	list := b.nextSetup(t, "d_1")
 	if list.Type != "models" || len(list.Models) != 6 {
@@ -226,7 +226,7 @@ func TestVboardSetupDownloads(t *testing.T) {
 			t.Fatalf("entry %v", m)
 		}
 	}
-	if byID["qwen3.6-35b-a3b"]["recommended"] != true || byID["qwen3.5-4b"]["recommended"] != false ||
+	if byID["qwen4-35b-a3b"]["recommended"] != true || byID["qwen3.5-4b"]["recommended"] != false ||
 		byID["qwen3-embedding-0.6b"]["recommended"] != true {
 		t.Fatalf("recommended %v", list.Models)
 	}
@@ -282,13 +282,13 @@ func TestVboardSetupDownloads(t *testing.T) {
 	}
 
 	// cancel: nothing more is sent, the worker stops it (the partial files stay)
-	b.send(t, `{"type":"download","id":"d_5","model":"qwen3.6-35b-a3b","context":{"userId":"u_1"}}`)
+	b.send(t, `{"type":"download","id":"d_5","model":"qwen4-35b-a3b","context":{"userId":"u_1"}}`)
 	if m := b.nextSetup(t, "d_5"); m.Type != "downloadStatus" {
 		t.Fatalf("status %+v", m)
 	}
 	b.send(t, `{"type":"downloadCancel","id":"d_5"}`)
 	waitFor(t, "the worker's download canceled", func() bool {
-		s, _ := mac.dl.Status("qwen3.6-35b-a3b")
+		s, _ := mac.dl.Status("qwen4-35b-a3b")
 		return s.State == engine.DownloadCanceled
 	})
 	time.Sleep(200 * time.Millisecond)
@@ -328,7 +328,7 @@ func TestVboardSetupDownloads(t *testing.T) {
 
 	// not enough disk
 	mac.setFree(10 * gib)
-	b.send(t, `{"type":"download","id":"d_8","model":"qwen3.6-35b-a3b","context":{"userId":"u_1"}}`)
+	b.send(t, `{"type":"download","id":"d_8","model":"qwen4-35b-a3b","context":{"userId":"u_1"}}`)
 	m = b.nextSetup(t, "d_8")
 	for m.Type == "downloadStatus" {
 		m = b.nextSetup(t, "d_8")
@@ -339,7 +339,7 @@ func TestVboardSetupDownloads(t *testing.T) {
 	// and a model the list calls too large for the disk does not fit
 	b.send(t, `{"type":"models","id":"d_9"}`)
 	for _, e := range b.nextSetup(t, "d_9").Models {
-		if e["id"] == "qwen3.6-35b-a3b" && e["fits"] != false {
+		if e["id"] == "qwen4-35b-a3b" && e["fits"] != false {
 			t.Fatalf("fits %v", e)
 		}
 	}

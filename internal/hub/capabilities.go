@@ -21,6 +21,13 @@ type capabilities struct {
 	// User is the person the token acts for ("" none: no Claude Code)
 	User   string     `json:"user"`
 	Models []capModel `json:"models"`
+	// Private: this server knows private jobs ("private": true on a chat request, private.go); which models take
+	// one says each model
+	Private bool `json:"private"`
+	// PrivateSessions: a private chat may name a private session (private_sessions.go), whose prompt cache its
+	// worker keeps between rounds; PrivateSessionIdle: how long one may rest (seconds) before it ends
+	PrivateSessions    bool `json:"privateSessions"`
+	PrivateSessionIdle int  `json:"privateSessionIdleSeconds"`
 }
 
 type capModel struct {
@@ -31,6 +38,9 @@ type capModel struct {
 	Images        bool     `json:"images,omitempty"` // a chat model that takes images
 	Tasks         []string `json:"tasks,omitempty"`
 	NonCommercial bool     `json:"nonCommercial,omitempty"`
+	// Private: a private job for it would be taken now; Location: "local" or "cloud" ("" not known), private.go
+	Private  bool   `json:"private,omitempty"`
+	Location string `json:"location,omitempty"`
 	// Workers: where it would run (has it on disk), the one a job would go to now first
 	Workers []capWorker `json:"workers"`
 	// Generator: what an image, video, upscale, cutout, music, sound or speech model takes
@@ -44,7 +54,8 @@ type capWorker struct {
 
 // capabilitiesOf is what the request's token can run on the routed workers now.
 func (s *Server) capabilitiesOf(r *http.Request, routed []*node) capabilities {
-	out := capabilities{User: userOf(r), Models: []capModel{}}
+	out := capabilities{User: userOf(r), Models: []capModel{}, Private: true,
+		PrivateSessions: true, PrivateSessionIdle: int(s.idleFor(0).Seconds())}
 	var claude *node // the person's worker for Claude Code (nil: none connected, or no person)
 	if out.User != "" && len(routed) > 0 {
 		claude, _ = s.claudeNode(out.User, routed, "", viaOf(r))
@@ -67,7 +78,7 @@ func (s *Server) capabilitiesOf(r *http.Request, routed []*node) capabilities {
 			here = append([]*node{n}, without(here, n)...)
 		}
 		m := capModel{ID: fm.ID, Name: fm.Name, Kind: fm.Kind, Backend: fm.Backend, Images: fm.Images, Tasks: fm.Tasks,
-			NonCommercial: fm.NonCommercial}
+			NonCommercial: fm.NonCommercial, Private: len(privateNodes(here, fm.ID)) > 0, Location: locationOf(fm.catalogModel)}
 		if m.Name == "" {
 			m.Name = m.ID
 		}

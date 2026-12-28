@@ -69,12 +69,12 @@ func (m *Manager) storeImages(id string, r *engine.Request) error {
 		ims := make([]llm.Image, len(msg.Images))
 		for k, im := range msg.Images {
 			if len(im.Data) > 0 {
-				if err := os.MkdirAll(dir, 0o755); err != nil {
+				if err := os.MkdirAll(dir, 0o700); err != nil { // a chat's images: the user's only
 					return err
 				}
 				name := fmt.Sprintf("%d-%s%s", i, im.ID, llm.ImageExt(im.MIME)) // ids repeat from message to message
 				p := filepath.Join(dir, name)
-				if err := os.WriteFile(p, im.Data, 0o644); err != nil {
+				if err := os.WriteFile(p, im.Data, 0o600); err != nil {
 					return fmt.Errorf("keeping %s: %w", im.ID, err)
 				}
 				im.File, im.Data = p, nil

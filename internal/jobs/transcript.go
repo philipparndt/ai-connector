@@ -34,6 +34,10 @@ func (m *Manager) Transcript(id string, o TranscriptOptions) (string, error) {
 		m.mu.Unlock()
 		return "", ErrNotChat
 	}
+	if j.Private {
+		m.mu.Unlock()
+		return "", errors.New("a private chat has no transcript")
+	}
 	turns := Branch(m.jobs, id)
 	for i, t := range turns {
 		turns[i] = t.clone()

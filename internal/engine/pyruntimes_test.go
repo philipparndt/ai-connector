@@ -278,7 +278,7 @@ func localRuntime(t *testing.T, name, kind, output, script, manifest string) (*M
 	env := runtimeEnv(name)
 	os.MkdirAll(filepath.Dir(env.Bin(root, "python")), 0o755)
 	os.WriteFile(filepath.Join(env.Dir(root), ".mlxlab-ready"), nil, 0o644)
-	os.Symlink(py, env.Bin(root, "python"))
+	linkPython(t, py, env.Bin(root, "python"))
 
 	store := &models.Store{Dir: filepath.Join(root, "models")}
 	md := filepath.Join(cfg, "models.d")

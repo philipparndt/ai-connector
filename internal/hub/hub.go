@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,6 +49,10 @@ type Config struct {
 	// whatever user name it gives, so the clients it makes or links (PIN) run Claude Code on the hub's own worker,
 	// whose owner it is. "": each device for the user it names (a server).
 	Owner string
+	// PrivateSessionIdle: how long a private session may rest before it ends and its cache goes
+	// (private_sessions.go; MLXLAB_PRIVATE_SESSION_IDLE, a Go duration such as "10m" or seconds; 0: 10 minutes).
+	// A client may ask for less, not more.
+	PrivateSessionIdle time.Duration
 }
 
 // FromEnv reads MLXLAB_PASSWORD, MLXLAB_WORKER_TOKEN, MLXLAB_DATA, MLXLAB_ADDR, MLXLAB_TOOLS, MLXLAB_EMBED_MODEL,
@@ -66,6 +71,7 @@ func FromEnv() Config {
 		MDNSName:      strings.TrimSpace(os.Getenv("MLXLAB_MDNS_NAME")),
 	}
 	c.ConsoleHosts = parseHosts(os.Getenv("MLXLAB_CONSOLE_HOSTS"))
+	c.PrivateSessionIdle = parseIdle(os.Getenv("MLXLAB_PRIVATE_SESSION_IDLE"))
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("MLXLAB_MDNS"))) {
 	case "0", "false", "off":
 	default:
@@ -83,6 +89,18 @@ func FromEnv() Config {
 	return c
 }
 
+// parseIdle reads a duration ("10m") or a number of seconds; "" or one it cannot read: 0 (the default).
+func parseIdle(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if d, err := time.ParseDuration(v); err == nil && d > 0 {
+		return d
+	}
+	if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		return time.Duration(n) * time.Second
+	}
+	return 0
+}
+
 // Server is the hub.
 type Server struct {
 	cfg        Config
@@ -94,8 +112,9 @@ type Server struct {
 	connectors *connectors // connectors.go, vboard.go
 	invites    *invites
 	logins     *limiter
-	links      *links   // link.go
-	linkStarts *limiter // POST /api/link/start per IP
+	loginLinks loginLinks // sign-in links for a program on this computer (loginlink.go)
+	links      *links     // link.go
+	linkStarts *limiter   // POST /api/link/start per IP
 	// linkLookups: PIN lookups per device (a PIN is guessable)
 	linkLookups *limiter
 	fleet       *fleet
@@ -104,6 +123,8 @@ type Server struct {
 	ui          http.Handler
 	console     http.Handler
 	setup       *setupPage // the standalone hub's setup page (setup_page.go; nil: none)
+	// privSessions: the private sessions (private_sessions.go), in memory only
+	privSessions *privateSessions
 
 	// failDelay slows down wrong passwords (shorter in tests).
 	failDelay time.Duration
@@ -123,6 +144,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.EmbedModel == "" {
 		cfg.EmbedModel = defaultEmbedModel
+	}
+	if cfg.PrivateSessionIdle <= 0 { // the standalone hub's too (`ai-connector local`)
+		cfg.PrivateSessionIdle = parseIdle(os.Getenv("MLXLAB_PRIVATE_SESSION_IDLE"))
 	}
 	if cfg.ClassifyModel == "" {
 		cfg.ClassifyModel = defaultClassifyModel
@@ -160,6 +184,7 @@ func New(cfg Config) (*Server, error) {
 		failDelay:   time.Second,
 	}
 	s.fleet = newFleet(s.tunnel, ws, cfg.Data)
+	s.privSessions = &privateSessions{s: s}
 	if s.connectors, err = openConnectors(s, cfg.Data); err != nil {
 		return nil, fmt.Errorf("connectors: %w", err)
 	}
@@ -181,6 +206,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", healthz) // liveness/readiness for Kubernetes probes, no auth
 	mux.HandleFunc("GET /api/info", s.info)
 	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("POST /api/login/link", s.loginLink) // `ai-connector ui` (loginlink.go)
+	mux.HandleFunc("GET /login/{code}", s.useLoginLink)
 	mux.HandleFunc("POST /api/link/start", s.startLink) // an app asks for a client token (link.go)
 	mux.HandleFunc("POST /api/link/token", s.linkToken)
 	mux.HandleFunc("GET /pin", pinPage) // the short address the app shows, on every host name

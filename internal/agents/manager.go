@@ -651,7 +651,7 @@ func (m *Manager) remember(id, claude string) {
 		return
 	}
 	m.resume[id] = claude
-	_ = os.MkdirAll(m.Root, 0o755)
+	_ = os.MkdirAll(m.Root, 0o700)
 	_ = writeJSONFile(filepath.Join(m.Root, "resume.json"), m.resume)
 }
 

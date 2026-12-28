@@ -52,4 +52,6 @@ test("pickModel: the first of the kind, else the fallback", () => {
   // Claude Code only when there is no other chat model
   assert.equal(pickModel([{ id: "claude-code/sonnet", kind: "chat" }, ...ms], "chat", "x"), "c1");
   assert.equal(pickModel([{ id: "claude-code/sonnet", kind: "chat" }], "chat", "x"), "claude-code/sonnet");
+  // OpenRouter's likewise
+  assert.equal(pickModel([{ id: "openrouter/z-ai/glm-5.3:free", kind: "chat" }, ...ms], "chat", "x"), "c1");
 });

@@ -407,6 +407,13 @@ func (t *Tokenizer) remember(word string, ids []int) {
 	t.cache[word] = ids
 }
 
+// Forget drops the remembered words (after a private chat: its words do not stay here).
+func (t *Tokenizer) Forget() {
+	t.mu.Lock()
+	t.cache = map[string][]int{}
+	t.mu.Unlock()
+}
+
 // bytesToUnicode is GPT-2's map from bytes to printable characters.
 func bytesToUnicode() []string {
 	var bs []int

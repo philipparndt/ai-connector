@@ -30,7 +30,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@v6
         with:
-          version: 11.4.0 # as in the Dockerfile
+          version: 11.29.0 # as in the Dockerfile
 
       - name: Set up Node
         uses: actions/setup-node@v7

@@ -28,6 +28,15 @@ LM Studio (:1234), llama.cpp (:8080), vLLM (:8000) — at start and every 30 s, 
 picks them: unset = those four on 127.0.0.1, `none` = off, or a list like `ollama,gpu=http://10.0.0.5:8000#key`
 (name=URL, a key after `#`).
 
+**OpenRouter (cloud)**: a worker with an API key of [OpenRouter](https://openrouter.ai/settings/keys) also offers its
+chat models, as `openrouter/<model>` (e.g. `openrouter/z-ai/glm-5.3:free`), with the caller's tools and images where the
+model takes them. Put the key into `~/.config/mlxlab/openrouter-key` (mode 0600; or `MLXLAB_OPENROUTER_KEY`) and
+restart the worker. `MLXLAB_OPENROUTER_MODELS` says which models: `free` (the default: only those that cost nothing),
+`all`, or a list like `free,anthropic/claude-sonnet-4.5` — the others cost your OpenRouter credits, whoever asks. What is
+asked goes to OpenRouter and the model's provider; a vboard connector therefore uses such a model only when it is
+chosen. These chats run beside the worker's queue, so a Raspberry Pi can be server and worker in one
+([docs/deploy.md](docs/deploy.md), "One program on a Raspberry Pi").
+
 **Agents (Claude Code)**: a worker where Claude Code is installed offers `claude-code/sonnet`, `/opus` and `/haiku`
 — chats with Claude Code as a long-running agent (one session per conversation, kept warm between turns, with its own
 folder, tools and MCP servers; see [docs/api.md](docs/api.md), "Agents (Claude Code)"). To enable it on a worker:
@@ -56,6 +65,13 @@ An application gets its own token: `POST /api/clients {"name":"docscanner"}` whi
 the native jobs API; chats become jobs in a worker's queue, embedding and classifying run beside it. Model names
 are the catalogue ids (`GET /v1/models`); a Hugging Face name like `Qwen/Qwen3-Embedding-0.6B` works too. The whole
 contract: [docs/api.md](docs/api.md).
+
+A chat is kept like every job: in the job lists, the event streams and the worker's `history.json`. An application
+whose conversations must not be kept (a password manager) sends `"private": true` with the request: the content
+then goes to its caller only, is never written to disk and is gone when the job ends; the lists show a redacted
+entry while it runs. Only models that run on the worker itself take it (`"private": true` in `GET /v1/models`; never
+`claude-code/*`), and the answer confirms it with the header `X-AI-Connector-Private: 1` — docs/api.md, "Private
+jobs", also for what it does not cover (a local runtime's own logs, the model process's memory).
 
 ```bash
 curl https://ai.example.org/v1/chat/completions -H "Authorization: Bearer $AIC_TOKEN" -H 'Content-Type: application/json' \
@@ -115,7 +131,7 @@ anyone running vboard-ai. Three ways:
    menu) → *Create token* (a personal token `vbp_…`, or a board token for one board). In the console, *Connectors* →
    *Add vboard*: the vboard address, the token, optionally a board id (then everyone on that board uses it; the token
    needs "Can edit" there) and the models (blank: the server's defaults, `MLXLAB_CLASSIFY_MODEL`,
-   `MLXLAB_EMBED_MODEL`, the first chat model a worker offers that is not Claude Code). Under *Chat agents* choose
+   `MLXLAB_EMBED_MODEL`, the first chat model a worker offers that is not Claude Code or OpenRouter's). Under *Chat agents* choose
    what people can pick from in vboard's chat panel, in order: chat models and **Claude Code** (`claude-code/*`), which
    works as an agent — it changes the board itself through vboard's MCP server, in a session kept warm per
    conversation — on the workers of the person who added the connector, with their Claude subscription, and is offered
@@ -146,6 +162,8 @@ ai-connector local                       # this computer only: a free loopback p
 ai-connector local --lan                 # other computers too: port 8485, Bonjour, apps link with a PIN
 ai-connector local --lan --install       # start it at login with these flags (--uninstall)
 ai-connector local --print-token         # the apps' token, to type into an app on another computer
+ai-connector ui                          # its console in the browser, signed in (--print: just the link)
+ai-connector claude                      # Claude Code on its default chat model (--model NAME, --print-env)
 ```
 
 Apps on this computer find the address and a client token in `<files>/local-ai.json` while it runs (docs/api.md,
@@ -153,6 +171,14 @@ Apps on this computer find the address and a client token in `<files>/local-ai.j
 PIN, approve it at `<address>/pin`; linked apps get Claude Code here too. Its files are in `<files>/local` (apart from
 `ai-connector vboard`'s); one runs at a time per `$MLXLAB_HOME`. `ai-connector serve --standalone` is the same;
 `ai-connector local --help` for the rest.
+
+`ai-connector claude [claude args…]` starts Claude Code (`claude`, on the PATH) against it: the server answers
+Anthropic's Messages API (`/v1/messages`, docs/api.md), so Claude Code runs on the local default chat model (as
+`GET /v1/models` marks it: the worker's own choice for its memory, Qwen4 35B-A3B from 64 GB; `--model NAME` for
+another). It tells Claude Code the context window (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`, 65536: the longest prompt the
+built-in model takes; a value of your own stays), so Claude Code compacts in time. The first answer reads Claude Code's
+long system prompt (~12k tokens, about 20 s); the rounds after it continue from the prompt cache. `--print-env` prints
+the `export` lines instead, for another shell or tool.
 
 ### Console
 
@@ -225,9 +251,14 @@ bin/ai-connector run --frames 49 --size 512x320 ltx-2.5-hq-q8 "a red fox trots t
 
 ## Models
 
+Qwen4 35B-A3B (`qwen4-35b-a3b`, the chat model for Macs with 64 GB or more) brings a multi-token-prediction head:
+it drafts the next token and the model checks it in the same step as its own, about 1.3× faster answers with the very
+same text. `MLXLAB_LLM_MTP=0` turns it off (0.5 GB less), `MLXLAB_LLM_MTP_DRAFT=2` drafts two tokens a step (slower on
+the machines measured so far).
+
 | kind | model | runs on | size |
 |---|---|---|---|
-| chat | Qwen3.5 4B / 9B, Qwen3.6 35B-A3B / 27B (vboard's catalogue), plus any Qwen3.x MLX model in LM Studio or the HF cache | MLX from Go (vboard-ai's engine, no Python) | 3–19 GB |
+| chat | Qwen3.5 4B / 9B, Qwen3.6 35B-A3B / 27B, Qwen4 35B-A3B (vboard's catalogue; Qwen4 from 64 GB, with multi-token prediction), plus any Qwen3.x/4 MLX model in LM Studio or the HF cache | MLX from Go (vboard-ai's engine, no Python) | 3–35 GB |
 | embed | Qwen3-Embedding-0.6B: cosine similarities between texts | Go (Accelerate / Metal) | 1.1 GB |
 | classify | Laya typed-decisions: a choice question about every text | Go (Accelerate / Metal) | 0.8 GB |
 | image | FLUX.2 [klein] 4B (Apache 2.0), 9B (non-commercial, gated), 4B base; Z-Image Turbo (6B, Apache 2.0, text to image in 9 steps: the one for 16 GB Macs); Qwen-Image 2512 (text to image) and Qwen-Image-Edit 2511 (edits reference images only; both Apache 2.0, 20B), Qwen-Image 2.1 (Qwen Research License, non-commercial); SeedVR2 3B and 7B (upscale an image ×2 or ×4 up to 4096 px, Apache 2.0) | [mflux](https://github.com/filipstrand/mflux) 0.20.0 | FLUX 16 / 35 GB, Z-Image Turbo 5.5 GB (mflux's 4-bit pack, loaded as stored), Qwen-Image 54 GB (2.1: 31 GB), SeedVR2 7.3 / 17 GB download; transformer quantised to 8-bit when loaded (Qwen's text encoder and SeedVR2 stay bf16) |
@@ -264,7 +295,8 @@ the licence on their model page, then log in with `uvx hf auth login` or `export
 - **Memory:** jobs run one at a time, and only one large model (chat, image or video) stays loaded. Starting a job of
   another kind unloads the previous one. `u` in the TUI (or *Unload* in the web app) frees everything.
 
-Files live in `~/.config/mlxlab` (`$MLXLAB_HOME`): `outputs/` (images, videos, uploads), `history.json`, `models/`
+Files live in `~/.config/mlxlab` (`$MLXLAB_HOME`): `outputs/` (images, videos, uploads), `history.json` (the last 500
+jobs with what was asked and answered; mode 0600, the folder 0700 when ai-connector makes it), `models/`
 (the pinned Go models), `envs/`, and `lib/` (the unpacked MLX runtime). Hugging Face downloads go to the usual HF
 cache.
 

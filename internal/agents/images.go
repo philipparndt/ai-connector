@@ -101,7 +101,7 @@ const attachmentsDir = "attachments"
 // ("[image-1: attachments/image-1.png]"; an image whose tag the text lacks is named at its end).
 func attach(dir, text string, images []Image) (string, error) {
 	at := filepath.Join(dir, attachmentsDir)
-	if err := os.MkdirAll(at, 0o755); err != nil {
+	if err := os.MkdirAll(at, 0o700); err != nil { // what a turn was shown: the user's only
 		return "", err
 	}
 	for _, im := range images {
@@ -119,7 +119,7 @@ func attach(dir, text string, images []Image) (string, error) {
 			}
 			name = fmt.Sprintf("%s-%d%s", im.ID, n, ext)
 		}
-		if err := os.WriteFile(filepath.Join(at, name), im.Data, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(at, name), im.Data, 0o600); err != nil {
 			return "", err
 		}
 		ref := "[" + im.ID + ": " + attachmentsDir + "/" + name + "]"

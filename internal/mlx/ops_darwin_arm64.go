@@ -23,6 +23,7 @@ const (
 	Bool     Dtype = 0
 	Uint32   Dtype = 3
 	Int32    Dtype = 7
+	Int64    Dtype = 8
 	Float16  Dtype = 9
 	Float32  Dtype = 10
 	BFloat16 Dtype = 12
@@ -110,6 +111,12 @@ func FromInt32(data []int32, shape ...int) Array {
 	return wrap(cArrayNewData(unsafe.Pointer(&data[0]), ptr(s), int32(len(s)), int32(Int32)))
 }
 
+// FromInt64 makes an int64 array of the given shape (the data is copied).
+func FromInt64(data []int64, shape ...int) Array {
+	s := i32s(shape)
+	return wrap(cArrayNewData(unsafe.Pointer(&data[0]), ptr(s), int32(len(s)), int32(Int64)))
+}
+
 // FromFloat32 makes a float32 array of the given shape (the data is copied).
 func FromFloat32(data []float32, shape ...int) Array {
 	s := i32s(shape)
@@ -165,6 +172,17 @@ func (a Array) Float32s() []float32 {
 	return append([]float32(nil), unsafe.Slice((*float32)(p), n)...)
 }
 
+// Int64s copies an int64 array's data (evaluated).
+func (a Array) Int64s() []int64 {
+	check(cArrayEval(a.h))
+	n := a.Size()
+	p := cArrayDataI64(a.h)
+	if p == nil {
+		panic(&Error{Msg: "no int64 data"})
+	}
+	return append([]int64(nil), unsafe.Slice((*int64)(p), n)...)
+}
+
 // Int32s copies an int32 array's data (evaluated).
 func (a Array) Int32s() []int32 {
 	check(cArrayEval(a.h))
@@ -200,6 +218,18 @@ func Less(a, b Array) Array      { return bin(cLess, a, b) }
 func GreaterEqual(a, b Array) Array {
 	return bin(cGreaterEqual, a, b)
 }
+func Minimum(a, b Array) Array    { return bin(cMinimum, a, b) }
+func Equal(a, b Array) Array      { return bin(cEqual, a, b) }
+func LessEqual(a, b Array) Array  { return bin(cLessEqual, a, b) }
+func LogicalAnd(a, b Array) Array { return bin(cLogicalAnd, a, b) }
+
+// BitwiseXor and Remainder (Python's %: the sign of b) work on integer arrays.
+func BitwiseXor(a, b Array) Array { return bin(cBitwiseXor, a, b) }
+func Remainder(a, b Array) Array  { return bin(cRemainder, a, b) }
+
+func Abs(a Array) Array  { return un(cAbs, a) }
+func Sign(a Array) Array { return un(cSign, a) }
+
 func Sigmoid(a Array) Array  { return un(cSigmoid, a) }
 func Exp(a Array) Array      { return un(cExp, a) }
 func Log(a Array) Array      { return un(cLog, a) }
@@ -446,6 +476,13 @@ func SDPA(q, k, v Array, scale float32, causal bool) Array {
 	}
 	r := cArrayNew()
 	check(cSDPA(&r, q.h, k.h, v.h, scale, mode, 0, 0, stream))
+	return wrap(r)
+}
+
+// SDPAMask is SDPA with a mask of shape [B|1, H|1, L, K]: a bool mask keeps the positions that are true.
+func SDPAMask(q, k, v Array, scale float32, mask Array) Array {
+	r := cArrayNew()
+	check(cSDPA(&r, q.h, k.h, v.h, scale, "array", mask.h, 0, stream))
 	return wrap(r)
 }
 

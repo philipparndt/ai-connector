@@ -43,6 +43,13 @@ func TestFillWorkflow(t *testing.T) {
 	}
 }
 
+// linkPython makes file run py, the system's python3: a script, not a link. macOS's /usr/bin/python3 looks for the
+// program of the name it is called by; called "python" it finds none and asks to install the developer tools.
+func linkPython(t *testing.T, py, file string) {
+	t.Helper()
+	must(t, os.WriteFile(file, []byte("#!/bin/sh\nexec \""+py+"\" \"$@\"\n"), 0o755))
+}
+
 // ComfyUI as a runtime: the worker starts it (its app with the environment's python), links the model's files into
 // its models folder, queues the filled workflow and fetches the picture its history names.
 func TestComfyBackend(t *testing.T) {
@@ -70,7 +77,7 @@ func TestComfyBackend(t *testing.T) {
 	env := runtimeEnv(rt.Name)
 	os.MkdirAll(filepath.Dir(env.Bin(root, "python")), 0o755)
 	os.WriteFile(filepath.Join(env.Dir(root), ".mlxlab-ready"), nil, 0o644)
-	os.Symlink(py, env.Bin(root, "python"))
+	linkPython(t, py, env.Bin(root, "python"))
 	tools, _, _ := toolDir(root, rt.Name)
 	app := filepath.Join(tools, "ComfyUI-1.0")
 	os.MkdirAll(filepath.Join(app, "app"), 0o755)

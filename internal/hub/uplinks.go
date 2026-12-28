@@ -167,6 +167,7 @@ func (u *uplinks) serve(clientID string) http.Handler {
 			return
 		}
 		r.Header.Del("Authorization") // nothing the application sends is a credential here
+		r.Header.Del("X-Api-Key")
 		r.Header.Del("Cookie")
 		if q := r.URL.Query(); q.Has("token") {
 			q.Del("token")
