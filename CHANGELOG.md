@@ -5,6 +5,26 @@ what an application using the API needs to know.
 
 ## Unreleased
 
+## v0.13.0
+
+### Added
+
+- **OpenRouter's chat models** as `openrouter/<model>`, on a worker with a key made for it
+  (`~/.config/mlxlab/openrouter-key` or `MLXLAB_OPENROUTER_KEY`): the free ones unless `MLXLAB_OPENROUTER_MODELS` says
+  otherwise. `GET /v1/models` lists them with `"location": "cloud"`; they take no private jobs and are never the
+  default chat model, so an application gets one only when it names it.
+- **Fish Audio S2 Pro** (`fish-s2-pro`, speech): speaks with a cloned voice of the library, 44.1 kHz, no presets and no
+  word timings. Non-commercial (`nonCommercial: true`).
+- `mlxlab voices import <voices.yaml>` adds a set of voices to the library; `mlxlab run` takes `--voice`, `--language`,
+  `--instruct` and `--speed`.
+- `MLXLAB_BUILTIN=none`: a worker without the built-in models. The Dockerfile's target `worker` is such a worker.
+
+### Fixed
+
+- The Linux workers a server hands out start on glibc systems (Debian, Raspberry Pi OS) whatever machine built them.
+
+## v0.12.0
+
 ### Added
 
 - **Private sessions** (docs/api.md "Private sessions"): a client opens one with `POST /v1/private-sessions` and
